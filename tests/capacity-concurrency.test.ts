@@ -5,7 +5,9 @@ import { and, eq } from "drizzle-orm";
 import {
   closeDatabasePool,
   db,
+  getActiveDatabaseDriverMode,
   resolveDatabaseConnectionString,
+  resolveDatabaseDriver,
   setDatabaseInstanceForTests,
 } from "../config/db";
 import {
@@ -83,6 +85,7 @@ async function runCapacityConcurrencyPgSuite() {
   setDatabaseInstanceForTests(null);
 
   assert.equal(resolveDatabaseConnectionString(process.env), testDbUrl);
+  const expectedDriver = resolveDatabaseDriver(testDbUrl, process.env);
 
   const runTag = crypto.randomUUID().slice(0, 8);
   const createdUserIds: string[] = [];
@@ -127,6 +130,7 @@ async function runCapacityConcurrencyPgSuite() {
       ])
       .returning();
     createdUserIds.push(adminUser.id, ownerUser.id, parentA.id, parentB.id);
+    assert.equal(getActiveDatabaseDriverMode(), expectedDriver);
 
     const admin = makeTestAdmin({ id: adminUser.id, email: adminUser.email });
 

@@ -85,9 +85,13 @@ jobs:
         run: ./node_modules/.bin/drizzle-kit migrate
 
       - name: Run Required Live PostgreSQL Transaction Suite (Phase 2.1)
+        env:
+          NODE_ENV: "test"
         run: ./node_modules/.bin/jiti tests/postgres-transaction.test.ts
 
       - name: Run Required Live PostgreSQL Booking Concurrency Suite (Phase 3)
+        env:
+          NODE_ENV: "test"
         run: ./node_modules/.bin/jiti tests/capacity-concurrency.test.ts
 
       - name: Production Build Verification

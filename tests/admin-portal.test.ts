@@ -3,8 +3,12 @@ import crypto from "node:crypto";
 import { getTableConfig, PgDialect } from "drizzle-orm/pg-core";
 import {
   type AppDatabase,
+  closeDatabasePool,
   DatabaseConfigurationError,
+  db,
+  getActiveDatabaseDriverMode,
   resolveDatabaseConnectionString,
+  resolveDatabaseDriver,
   setDatabaseInstanceForTests,
 } from "../config/db";
 import {
@@ -2457,6 +2461,87 @@ async function runPhase1SecurityTestSuite() {
       DatabaseConfigurationError,
       "Test mode must require dedicated TEST_DATABASE_URL instead of DATABASE_URL"
     );
+    assert.throws(
+      () =>
+        resolveDatabaseConnectionString({
+          NODE_ENV: "test",
+          DATABASE_URL: "postgresql://user:pass@ep.neon.tech/prod",
+          TEST_DATABASE_URL: "postgresql://user:pass@ep.neon.tech/prod",
+        } as unknown as NodeJS.ProcessEnv),
+      DatabaseConfigurationError,
+      "Test mode must reject TEST_DATABASE_URL when it matches DATABASE_URL"
+    );
+    assert.equal(
+      resolveDatabaseConnectionString({
+        NODE_ENV: "development",
+        DRIZZLE_TARGET: "test",
+        DATABASE_URL: "postgresql://user:pass@ep.neon.tech/prod",
+        TEST_DATABASE_URL:
+          "postgresql://littlesteps_test:littlesteps_test_password@127.0.0.1:5432/littlesteps_test",
+      } as unknown as NodeJS.ProcessEnv),
+      "postgresql://littlesteps_test:littlesteps_test_password@127.0.0.1:5432/littlesteps_test"
+    );
+    assert.equal(
+      resolveDatabaseDriver(
+        "postgresql://littlesteps_test:littlesteps_test_password@127.0.0.1:5432/littlesteps_test",
+        { NODE_ENV: "test" } as unknown as NodeJS.ProcessEnv
+      ),
+      "node-postgres",
+      "Local CI PostgreSQL test URL must use node-postgres (pg.Pool) over TCP 5432"
+    );
+    assert.equal(
+      resolveDatabaseDriver(
+        "postgresql://dev:dev@localhost:5432/littlesteps_test",
+        { NODE_ENV: "test" } as unknown as NodeJS.ProcessEnv
+      ),
+      "node-postgres",
+      "Localhost PostgreSQL test URL must use node-postgres (pg.Pool)"
+    );
+    assert.equal(
+      resolveDatabaseDriver(
+        "postgresql://user:pass@ep-cool-cloud.us-east-2.aws.neon.tech/neondb?sslmode=require",
+        { NODE_ENV: "production" } as unknown as NodeJS.ProcessEnv
+      ),
+      "neon-serverless",
+      "Production Neon URL must preserve @neondatabase/serverless driver"
+    );
+    assert.equal(
+      resolveDatabaseDriver(
+        "postgresql://user:pass@ep-cool-cloud.us-east-2.aws.neon.tech/neondb?sslmode=require",
+        { NODE_ENV: "development" } as unknown as NodeJS.ProcessEnv
+      ),
+      "neon-serverless",
+      "Development Neon URL must preserve @neondatabase/serverless driver"
+    );
+
+    // Verify lazy PgPool + drizzle-orm/node-postgres initialization & pool cleanup for local CI URL
+    const envRef = process.env as Record<string, string | undefined>;
+    const savedNodeEnv = envRef.NODE_ENV;
+    const savedTestDbUrl = envRef.TEST_DATABASE_URL;
+    try {
+      await closeDatabasePool();
+      setDatabaseInstanceForTests(null);
+      envRef.NODE_ENV = "test";
+      envRef.TEST_DATABASE_URL =
+        "postgresql://littlesteps_test:littlesteps_test_password@127.0.0.1:5432/littlesteps_test";
+      assert.equal(typeof db.transaction, "function");
+      assert.equal(typeof db.select, "function");
+      assert.equal(getActiveDatabaseDriverMode(), "node-postgres");
+      await closeDatabasePool();
+      assert.equal(getActiveDatabaseDriverMode(), null);
+    } finally {
+      if (savedNodeEnv !== undefined) {
+        envRef.NODE_ENV = savedNodeEnv;
+      } else {
+        delete envRef.NODE_ENV;
+      }
+      if (savedTestDbUrl !== undefined) {
+        envRef.TEST_DATABASE_URL = savedTestDbUrl;
+      } else {
+        delete envRef.TEST_DATABASE_URL;
+      }
+      setDatabaseInstanceForTests(memoryDb);
+    }
 
     console.log(
       "    [PASS] Phase 2.1 defaults, document constraints, and DB URL guards verified."

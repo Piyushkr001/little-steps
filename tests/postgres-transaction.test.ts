@@ -6,7 +6,9 @@ import {
   closeDatabasePool,
   DatabaseConfigurationError,
   db,
+  getActiveDatabaseDriverMode,
   resolveDatabaseConnectionString,
+  resolveDatabaseDriver,
   setDatabaseInstanceForTests,
 } from "../config/db";
 import {
@@ -94,6 +96,7 @@ async function runPostgresTransactionIntegrationSuite() {
 
   const resolvedUrl = resolveDatabaseConnectionString(process.env);
   assert.equal(resolvedUrl, testDbUrl);
+  const expectedDriver = resolveDatabaseDriver(resolvedUrl, process.env);
 
   const runTag = crypto.randomUUID().slice(0, 8);
   const createdUserIds: string[] = [];
@@ -136,6 +139,7 @@ async function runPostgresTransactionIntegrationSuite() {
       })
       .returning();
     createdUserIds.push(reviewer.id);
+    assert.equal(getActiveDatabaseDriverMode(), expectedDriver);
 
     await db.insert(userRoles).values({
       userId: reviewer.id,
