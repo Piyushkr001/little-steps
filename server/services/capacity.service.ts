@@ -9,18 +9,17 @@ import {
   centerAvailabilityRules,
   centerBookingPolicies,
   centers,
-  children,
 } from "../../config/schema";
 import type {
   AuthenticatedAdmin,
   AvailabilityExceptionType,
   CareType,
+  StaffingAssignmentMode,
 } from "../../lib/admin/types";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import {
   assertValidCenterTimeZone,
-  intervalsOverlap,
   isValidIanaTimeZone,
 } from "./timezone.utils";
 
@@ -234,6 +233,7 @@ export async function queryOverlappingActiveAllocations(
 /**
  * Expires any stale PostgreSQL `HELD` allocations whose `holdExpiresAt <= now`.
  * DB-backed and safe across multiple serverless/container instances (no in-memory timers).
+ * NOTE: Never invoked during GET availability or utilization queries (which are strictly read-only).
  */
 export async function expireStaleBookingHolds(
   centerId?: string,
@@ -265,6 +265,430 @@ export async function expireStaleBookingHolds(
   return expired.length;
 }
 
+/**
+ * Bounded, idempotent, transaction-safe maintenance operation for expiring stale
+ * temporary capacity holds (`booking_allocations.status = 'HELD'`).
+ *
+ * Safety Guarantees:
+ * - Uses `FOR UPDATE SKIP LOCKED` bounded by `batchSize` for multi-instance concurrency safety.
+ * - NEVER transitions a `CONFIRMED` or `CHECKED_IN` booking to `CANCELLED` or `EXPIRED`!
+ * - Only updates temporary `HELD` allocations whose `hold_expires_at <= now`.
+ */
+export async function cleanupExpiredBookingHolds(params?: {
+  centerId?: string;
+  batchSize?: number;
+  dryRun?: boolean;
+  now?: Date;
+  admin?: AuthenticatedAdmin;
+  ipAddress?: string;
+  userAgent?: string;
+}): Promise<{
+  dryRun: boolean;
+  scannedExpiredHolds: number;
+  expiredAllocationIds: string[];
+  preservedBookingIds: string[];
+  cleanedAt: string;
+}> {
+  const now = params?.now ?? new Date();
+  const dryRun = params?.dryRun ?? false;
+  const batchSize = Math.min(500, Math.max(1, params?.batchSize ?? 100));
+
+  return db.transaction(async (tx) => {
+    const cond = params?.centerId
+      ? and(
+          eq(bookingAllocations.centerId, params.centerId),
+          eq(bookingAllocations.status, "HELD"),
+          lt(bookingAllocations.holdExpiresAt, now)
+        )
+      : and(
+          eq(bookingAllocations.status, "HELD"),
+          lt(bookingAllocations.holdExpiresAt, now)
+        );
+
+    const query = tx
+      .select()
+      .from(bookingAllocations)
+      .where(cond)
+      .limit(batchSize) as {
+      for?: (
+        strength: "update",
+        cfg?: { skipLocked?: boolean }
+      ) => Promise<Array<typeof bookingAllocations.$inferSelect>>;
+      then: PromiseLike<Array<typeof bookingAllocations.$inferSelect>>["then"];
+    };
+
+    const candidates =
+      typeof query.for === "function"
+        ? await query.for("update", { skipLocked: true })
+        : await query;
+
+    const staleHolds = candidates.filter(
+      (c) =>
+        c.status === "HELD" &&
+        c.holdExpiresAt !== null &&
+        c.holdExpiresAt.getTime() <= now.getTime()
+    );
+
+    const expiredAllocationIds: string[] = [];
+    const preservedBookingIds = Array.from(
+      new Set(staleHolds.map((h) => h.bookingId))
+    );
+
+    if (!dryRun) {
+      for (const hold of staleHolds) {
+        const updated = await tx
+          .update(bookingAllocations)
+          .set({
+            status: "EXPIRED",
+            releasedAt: now,
+            releaseReason:
+              "Temporary reservation hold expired via bounded maintenance cleanup.",
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(bookingAllocations.id, hold.id),
+              eq(bookingAllocations.status, "HELD")
+            )
+          )
+          .returning({ id: bookingAllocations.id });
+
+        if (updated[0]) {
+          expiredAllocationIds.push(updated[0].id);
+        }
+      }
+
+      if (params?.admin && expiredAllocationIds.length > 0) {
+        await recordAdminAuditLog(
+          {
+            adminUserId: params.admin.id,
+            adminEmail: params.admin.email,
+            action: "EXPIRED_BOOKING_HOLDS_CLEANED",
+            entityType: "BOOKING_ALLOCATION",
+            entityId: params.centerId ?? null,
+            summary: `Cleaned up ${expiredAllocationIds.length} expired temporary capacity hold(s) without mutating confirmed bookings`,
+            newState: {
+              expiredCount: expiredAllocationIds.length,
+              centerId: params.centerId ?? null,
+              preservedBookingIdsCount: preservedBookingIds.length,
+            },
+            ipAddress: params.ipAddress,
+            userAgent: params.userAgent,
+          },
+          tx
+        );
+      }
+    }
+
+    return {
+      dryRun,
+      scannedExpiredHolds: staleHolds.length,
+      expiredAllocationIds: dryRun
+        ? staleHolds.map((h) => h.id)
+        : expiredAllocationIds,
+      preservedBookingIds,
+      cleanedAt: now.toISOString(),
+    };
+  });
+}
+
+export interface CapacityExceptionLike {
+  startTime: Date;
+  endTime: Date;
+  exceptionType: string;
+  reducedCapacity: number | null;
+  overrideMetadata?: Record<string, unknown> | null;
+  isActive?: boolean;
+}
+
+function isAllocationEffectiveAtInstant(
+  alloc: AllocationIntervalLike,
+  segStartMs: number,
+  segEndMs: number,
+  nowMs: number,
+  excludeBookingId?: string
+): boolean {
+  if (excludeBookingId && alloc.bookingId === excludeBookingId) return false;
+  if (
+    alloc.status !== "CONFIRMED" &&
+    alloc.status !== "CHECKED_IN" &&
+    alloc.status !== "HELD"
+  ) {
+    return false;
+  }
+  if (
+    alloc.status === "HELD" &&
+    (!alloc.holdExpiresAt || alloc.holdExpiresAt.getTime() <= nowMs)
+  ) {
+    return false;
+  }
+  return (
+    alloc.allocationStart.getTime() <= segStartMs &&
+    alloc.allocationEnd.getTime() >= segEndMs
+  );
+}
+
+function extractExceptionAgeGroupScope(
+  metadata: Record<string, unknown> | null | undefined
+): string | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const raw = metadata.ageGroup;
+  return typeof raw === "string" && raw.trim().length > 0
+    ? raw.trim().toLowerCase()
+    : null;
+}
+
+function extractAgeGroupMapOverride(
+  metadata: Record<string, unknown> | null | undefined,
+  normalizedAgeGroup: string
+): number | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const mapCandidate = (metadata.ageGroupLimits ??
+    metadata.ageGroupCaps) as Record<string, unknown> | undefined;
+  if (!mapCandidate || typeof mapCandidate !== "object") return null;
+  for (const [k, v] of Object.entries(mapCandidate)) {
+    if (
+      k.trim().toLowerCase() === normalizedAgeGroup &&
+      typeof v === "number" &&
+      Number.isFinite(v)
+    ) {
+      return Math.max(0, Math.floor(v));
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure, deterministic event-boundary subinterval capacity evaluator.
+ *
+ * Splits `[startTime, endTime)` ONLY at meaningful boundary instants (requested start/end,
+ * overlapping allocations, and overlapping capacity exceptions).
+ * Within every elementary subinterval `[t_i, t_{i+1})`:
+ * 1. Capacity reductions apply ONLY to the subintervals they actually overlap.
+ * 2. Exceptions can NEVER increase capacity above `approvedCenterCapacity` or `ageGroupMaxChildren`.
+ * 3. Multiple overlapping reductions use the conservative minimum across that subinterval.
+ * 4. Expired `HELD` allocations (`holdExpiresAt <= now`) are excluded at query time without DB writes.
+ */
+export function evaluateSubintervalCapacityTimeline(params: {
+  approvedCenterCapacity: number;
+  ageGroup: string;
+  ageGroupMaxChildren: number | null;
+  startTime: Date;
+  endTime: Date;
+  allocations: readonly AllocationIntervalLike[];
+  exceptions: readonly CapacityExceptionLike[];
+  excludeBookingId?: string;
+  now?: Date;
+}) {
+  const nowMs = (params.now ?? new Date()).getTime();
+  const qStartMs = params.startTime.getTime();
+  const qEndMs = params.endTime.getTime();
+  const normGroup = params.ageGroup.trim().toLowerCase();
+
+  const boundarySet = new Set<number>([qStartMs, qEndMs]);
+
+  for (const alloc of params.allocations) {
+    if (params.excludeBookingId && alloc.bookingId === params.excludeBookingId) {
+      continue;
+    }
+    if (
+      alloc.status === "HELD" &&
+      (!alloc.holdExpiresAt || alloc.holdExpiresAt.getTime() <= nowMs)
+    ) {
+      continue;
+    }
+    if (
+      alloc.status !== "CONFIRMED" &&
+      alloc.status !== "CHECKED_IN" &&
+      alloc.status !== "HELD"
+    ) {
+      continue;
+    }
+    const cStart = Math.max(qStartMs, alloc.allocationStart.getTime());
+    const cEnd = Math.min(qEndMs, alloc.allocationEnd.getTime());
+    if (cEnd > cStart) {
+      boundarySet.add(cStart);
+      boundarySet.add(cEnd);
+    }
+  }
+
+  for (const exc of params.exceptions) {
+    if (exc.isActive === false) continue;
+    const cStart = Math.max(qStartMs, exc.startTime.getTime());
+    const cEnd = Math.min(qEndMs, exc.endTime.getTime());
+    if (cEnd > cStart) {
+      boundarySet.add(cStart);
+      boundarySet.add(cEnd);
+    }
+  }
+
+  const sortedBounds = Array.from(boundarySet).sort((a, b) => a - b);
+
+  let minEffectiveCenterCapacity = params.approvedCenterCapacity;
+  let minCenterRemaining = params.approvedCenterCapacity;
+  let maxCenterAllocated = 0;
+  let reducedCapacityApplied = false;
+
+  let minEffectiveAgeGroupCapacity =
+    params.ageGroupMaxChildren !== null
+      ? Math.min(params.approvedCenterCapacity, params.ageGroupMaxChildren)
+      : null;
+  let minAgeGroupRemaining = minEffectiveAgeGroupCapacity ?? 0;
+  let maxAgeGroupAllocated = 0;
+
+  let worstCenterWindow: {
+    startMs: number;
+    endMs: number;
+    allocated: number;
+    effectiveCap: number;
+  } | null = null;
+  let worstAgeWindow: {
+    startMs: number;
+    endMs: number;
+    allocated: number;
+    effectiveCap: number;
+  } | null = null;
+
+  const subintervalCount = Math.max(0, sortedBounds.length - 1);
+
+  for (let i = 0; i < subintervalCount; i++) {
+    const segStartMs = sortedBounds[i]!;
+    const segEndMs = sortedBounds[i + 1]!;
+    if (segEndMs <= segStartMs) continue;
+
+    let segCenterCap = params.approvedCenterCapacity;
+    let segAgeOverrideCap: number | null = null;
+
+    for (const exc of params.exceptions) {
+      if (exc.isActive === false) continue;
+      if (
+        exc.startTime.getTime() > segStartMs ||
+        exc.endTime.getTime() < segEndMs
+      ) {
+        continue;
+      }
+
+      if (
+        exc.exceptionType === "REDUCED_CAPACITY" ||
+        exc.exceptionType === "STAFFING_SHORTAGE"
+      ) {
+        const scopedGroup = extractExceptionAgeGroupScope(exc.overrideMetadata);
+        const mappedAgeCap = extractAgeGroupMapOverride(
+          exc.overrideMetadata,
+          normGroup
+        );
+
+        if (mappedAgeCap !== null) {
+          segAgeOverrideCap =
+            segAgeOverrideCap === null
+              ? mappedAgeCap
+              : Math.min(segAgeOverrideCap, mappedAgeCap);
+          reducedCapacityApplied = true;
+        }
+
+        if (exc.reducedCapacity !== null && exc.reducedCapacity !== undefined) {
+          if (scopedGroup) {
+            if (scopedGroup === normGroup) {
+              const clampedAge = Math.max(0, exc.reducedCapacity);
+              segAgeOverrideCap =
+                segAgeOverrideCap === null
+                  ? clampedAge
+                  : Math.min(segAgeOverrideCap, clampedAge);
+              reducedCapacityApplied = true;
+            }
+          } else {
+            const clampedCenter = Math.min(
+              params.approvedCenterCapacity,
+              Math.max(0, exc.reducedCapacity)
+            );
+            if (clampedCenter < segCenterCap) {
+              segCenterCap = clampedCenter;
+              reducedCapacityApplied = true;
+            }
+          }
+        }
+      }
+    }
+
+    let segCenterAlloc = 0;
+    let segAgeAlloc = 0;
+    for (const alloc of params.allocations) {
+      if (
+        !isAllocationEffectiveAtInstant(
+          alloc,
+          segStartMs,
+          segEndMs,
+          nowMs,
+          params.excludeBookingId
+        )
+      ) {
+        continue;
+      }
+      segCenterAlloc += alloc.capacityUnits;
+      if (alloc.ageGroup.trim().toLowerCase() === normGroup) {
+        segAgeAlloc += alloc.capacityUnits;
+      }
+    }
+
+    const segCenterRem = Math.max(0, segCenterCap - segCenterAlloc);
+    if (segCenterCap < minEffectiveCenterCapacity) {
+      minEffectiveCenterCapacity = segCenterCap;
+    }
+    if (segCenterAlloc > maxCenterAllocated) {
+      maxCenterAllocated = segCenterAlloc;
+    }
+    if (segCenterRem < minCenterRemaining || worstCenterWindow === null) {
+      minCenterRemaining = segCenterRem;
+      worstCenterWindow = {
+        startMs: segStartMs,
+        endMs: segEndMs,
+        allocated: segCenterAlloc,
+        effectiveCap: segCenterCap,
+      };
+    }
+
+    if (params.ageGroupMaxChildren !== null) {
+      let segAgeCap = Math.min(segCenterCap, params.ageGroupMaxChildren);
+      if (segAgeOverrideCap !== null) {
+        segAgeCap = Math.min(segAgeCap, segAgeOverrideCap);
+      }
+      const segAgeRem = Math.max(0, segAgeCap - segAgeAlloc);
+
+      if (
+        minEffectiveAgeGroupCapacity === null ||
+        segAgeCap < minEffectiveAgeGroupCapacity
+      ) {
+        minEffectiveAgeGroupCapacity = segAgeCap;
+      }
+      if (segAgeAlloc > maxAgeGroupAllocated) {
+        maxAgeGroupAllocated = segAgeAlloc;
+      }
+      if (segAgeRem < minAgeGroupRemaining || worstAgeWindow === null) {
+        minAgeGroupRemaining = segAgeRem;
+        worstAgeWindow = {
+          startMs: segStartMs,
+          endMs: segEndMs,
+          allocated: segAgeAlloc,
+          effectiveCap: segAgeCap,
+        };
+      }
+    }
+  }
+
+  return {
+    subintervalsEvaluated: subintervalCount,
+    effectiveCenterCapacity: minEffectiveCenterCapacity,
+    reducedCapacityApplied,
+    centerPeakAllocated: maxCenterAllocated,
+    centerRemainingCapacity: minCenterRemaining,
+    ageGroupMaxCapacity: minEffectiveAgeGroupCapacity,
+    ageGroupPeakAllocated: maxAgeGroupAllocated,
+    ageGroupRemainingCapacity: minAgeGroupRemaining,
+    worstCenterWindow,
+    worstAgeWindow,
+  };
+}
+
 export interface IntervalCapacityAssessment {
   approvedCenterCapacity: number;
   effectiveCenterCapacity: number;
@@ -276,14 +700,15 @@ export interface IntervalCapacityAssessment {
   ageGroupPeakAllocated: number;
   ageGroupRemainingCapacity: number;
   effectiveRemainingCapacity: number;
+  subintervalsEvaluated: number;
+  overlappingAllocations: Array<typeof bookingAllocations.$inferSelect>;
   ratio: ParsedCaregiverRatio | null;
   blockingReasons: string[];
 }
 
 /**
- * Evaluates centre-wide AND age-group-specific capacity limits for a requested interval.
- * The most restrictive applicable limit always controls availability.
- * Approved centre capacity is never silently modified.
+ * Evaluates centre-wide AND age-group-specific capacity limits across exact event subintervals.
+ * Strictly read-only: performs zero database mutations while excluding expired `HELD` allocations.
  */
 export async function evaluateIntervalCapacity(
   params: {
@@ -341,70 +766,17 @@ export async function evaluateIntervalCapacity(
   }
 
   const blockingReasons: string[] = [];
-  let effectiveCenterCapacity = center.approvedCapacity;
-  let reducedCapacityApplied = false;
-
-  for (const exc of exceptionRows) {
-    if (
-      exc.exceptionType === "REDUCED_CAPACITY" ||
-      exc.exceptionType === "STAFFING_SHORTAGE"
-    ) {
-      if (exc.reducedCapacity !== null && exc.reducedCapacity !== undefined) {
-        // Exception can NEVER raise capacity above independently approved limit
-        const clamped = Math.min(center.approvedCapacity, Math.max(0, exc.reducedCapacity));
-        if (clamped < effectiveCenterCapacity) {
-          effectiveCenterCapacity = clamped;
-          reducedCapacityApplied = true;
-        }
-      }
-    }
-  }
-
   const normalizedAgeGroup = params.ageGroup.trim().toLowerCase();
   const matchedRule = rulesRows.find(
     (r) => r.ageGroup.trim().toLowerCase() === normalizedAgeGroup
   );
 
-  const centerPeakAllocated = computePeakAllocatedUnits(
-    overlappingAllocations,
-    params.startTime,
-    params.endTime,
-    { excludeBookingId: params.excludeBookingId, now }
-  );
-
-  const ageGroupPeakAllocated = computePeakAllocatedUnits(
-    overlappingAllocations,
-    params.startTime,
-    params.endTime,
-    {
-      ageGroup: params.ageGroup,
-      excludeBookingId: params.excludeBookingId,
-      now,
-    }
-  );
-
-  const centerRemainingCapacity = Math.max(
-    0,
-    effectiveCenterCapacity - centerPeakAllocated
-  );
-
   let ratio: ParsedCaregiverRatio | null = null;
-  let ageGroupMaxCapacity: number | null = null;
-  let ageGroupRemainingCapacity = 0;
-
   if (!matchedRule) {
     blockingReasons.push(
       `No active capacity rule is configured for age group "${params.ageGroup}" at ${center.name}.`
     );
   } else {
-    ageGroupMaxCapacity = Math.min(
-      effectiveCenterCapacity,
-      matchedRule.maxChildren
-    );
-    ageGroupRemainingCapacity = Math.max(
-      0,
-      ageGroupMaxCapacity - ageGroupPeakAllocated
-    );
     try {
       ratio = parseCaregiverRatio(matchedRule);
     } catch (err) {
@@ -416,32 +788,55 @@ export async function evaluateIntervalCapacity(
     }
   }
 
+  const timeline = evaluateSubintervalCapacityTimeline({
+    approvedCenterCapacity: center.approvedCapacity,
+    ageGroup: params.ageGroup,
+    ageGroupMaxChildren: matchedRule ? matchedRule.maxChildren : null,
+    startTime: params.startTime,
+    endTime: params.endTime,
+    allocations: overlappingAllocations,
+    exceptions: exceptionRows,
+    excludeBookingId: params.excludeBookingId,
+    now,
+  });
+
   const effectiveRemainingCapacity = matchedRule
-    ? Math.min(centerRemainingCapacity, ageGroupRemainingCapacity)
+    ? Math.min(
+        timeline.centerRemainingCapacity,
+        timeline.ageGroupRemainingCapacity
+      )
     : 0;
 
-  if (centerRemainingCapacity < requestedUnits) {
+  if (timeline.centerRemainingCapacity < requestedUnits) {
+    const win = timeline.worstCenterWindow;
     blockingReasons.push(
-      `Centre capacity limit reached for requested interval (${centerPeakAllocated}/${effectiveCenterCapacity} allocated).`
+      win
+        ? `Centre capacity limit reached during subinterval ${new Date(win.startMs).toISOString()}–${new Date(win.endMs).toISOString()} (${win.allocated}/${win.effectiveCap} allocated).`
+        : `Centre capacity limit reached for requested interval (${timeline.centerPeakAllocated}/${timeline.effectiveCenterCapacity} allocated).`
     );
   }
-  if (matchedRule && ageGroupRemainingCapacity < requestedUnits) {
+  if (matchedRule && timeline.ageGroupRemainingCapacity < requestedUnits) {
+    const win = timeline.worstAgeWindow;
     blockingReasons.push(
-      `Age-group "${params.ageGroup}" capacity limit reached for requested interval (${ageGroupPeakAllocated}/${ageGroupMaxCapacity} allocated).`
+      win
+        ? `Age-group "${params.ageGroup}" capacity limit reached during subinterval ${new Date(win.startMs).toISOString()}–${new Date(win.endMs).toISOString()} (${win.allocated}/${win.effectiveCap} allocated).`
+        : `Age-group "${params.ageGroup}" capacity limit reached for requested interval (${timeline.ageGroupPeakAllocated}/${timeline.ageGroupMaxCapacity} allocated).`
     );
   }
 
   return {
     approvedCenterCapacity: center.approvedCapacity,
-    effectiveCenterCapacity,
-    reducedCapacityApplied,
-    centerPeakAllocated,
-    centerRemainingCapacity,
+    effectiveCenterCapacity: timeline.effectiveCenterCapacity,
+    reducedCapacityApplied: timeline.reducedCapacityApplied,
+    centerPeakAllocated: timeline.centerPeakAllocated,
+    centerRemainingCapacity: timeline.centerRemainingCapacity,
     ageGroupRuleFound: Boolean(matchedRule),
-    ageGroupMaxCapacity,
-    ageGroupPeakAllocated,
-    ageGroupRemainingCapacity,
+    ageGroupMaxCapacity: timeline.ageGroupMaxCapacity,
+    ageGroupPeakAllocated: timeline.ageGroupPeakAllocated,
+    ageGroupRemainingCapacity: timeline.ageGroupRemainingCapacity,
     effectiveRemainingCapacity,
+    subintervalsEvaluated: timeline.subintervalsEvaluated,
+    overlappingAllocations,
     ratio,
     blockingReasons,
   };
@@ -623,6 +1018,7 @@ export async function getCenterCapacityUtilization(params: {
   centerId: string;
   startTime: Date;
   endTime: Date;
+  now?: Date;
 }) {
   const [center] = await db
     .select()
@@ -634,7 +1030,8 @@ export async function getCenterCapacityUtilization(params: {
     throw new AdminAuthError("CENTER_NOT_FOUND", "Daycare centre not found.", 404);
   }
 
-  await expireStaleBookingHolds(center.id);
+  // Strictly read-only GET query: expired HELD allocations are excluded via `now` timestamp
+  const now = params.now ?? new Date();
 
   const [rules, allocations, checkedInBookings, exceptions] = await Promise.all([
     db
@@ -663,44 +1060,39 @@ export async function getCenterCapacityUtilization(params: {
       ),
   ]);
 
-  let effectiveCenterCapacity = center.approvedCapacity;
-  for (const exc of exceptions) {
-    if (
-      (exc.exceptionType === "REDUCED_CAPACITY" ||
-        exc.exceptionType === "STAFFING_SHORTAGE") &&
-      exc.reducedCapacity !== null
-    ) {
-      effectiveCenterCapacity = Math.min(
-        effectiveCenterCapacity,
-        Math.max(0, exc.reducedCapacity)
-      );
-    }
-  }
-
-  const now = new Date();
-  const centerPeakAllocated = computePeakAllocatedUnits(
+  const baseTimeline = evaluateSubintervalCapacityTimeline({
+    approvedCenterCapacity: center.approvedCapacity,
+    ageGroup: "__center__",
+    ageGroupMaxChildren: null,
+    startTime: params.startTime,
+    endTime: params.endTime,
     allocations,
-    params.startTime,
-    params.endTime,
-    { now }
-  );
+    exceptions,
+    now,
+  });
 
   const ageGroupBreakdown = rules.map((r) => {
-    const peak = computePeakAllocatedUnits(
+    const groupTimeline = evaluateSubintervalCapacityTimeline({
+      approvedCenterCapacity: center.approvedCapacity,
+      ageGroup: r.ageGroup,
+      ageGroupMaxChildren: r.maxChildren,
+      startTime: params.startTime,
+      endTime: params.endTime,
       allocations,
-      params.startTime,
-      params.endTime,
-      { ageGroup: r.ageGroup, now }
-    );
-    const effectiveLimit = Math.min(effectiveCenterCapacity, r.maxChildren);
+      exceptions,
+      now,
+    });
+    const effectiveLimit = groupTimeline.ageGroupMaxCapacity ?? r.maxChildren;
     return {
       ageGroup: r.ageGroup,
       maxChildren: r.maxChildren,
       effectiveLimit,
-      peakAllocated: peak,
-      remainingCapacity: Math.max(0, effectiveLimit - peak),
+      peakAllocated: groupTimeline.ageGroupPeakAllocated,
+      remainingCapacity: groupTimeline.ageGroupRemainingCapacity,
       utilizationPercent:
-        effectiveLimit > 0 ? Math.round((peak / effectiveLimit) * 100) : 100,
+        effectiveLimit > 0
+          ? Math.round((groupTimeline.ageGroupPeakAllocated / effectiveLimit) * 100)
+          : 100,
       caregiverRatio: r.caregiverRatio,
     };
   });
@@ -714,15 +1106,16 @@ export async function getCenterCapacityUtilization(params: {
       endTime: params.endTime.toISOString(),
     },
     approvedCapacity: center.approvedCapacity,
-    effectiveCenterCapacity,
-    peakReservedUnits: centerPeakAllocated,
-    remainingReservedCapacity: Math.max(
-      0,
-      effectiveCenterCapacity - centerPeakAllocated
-    ),
+    effectiveCenterCapacity: baseTimeline.effectiveCenterCapacity,
+    peakReservedUnits: baseTimeline.centerPeakAllocated,
+    remainingReservedCapacity: baseTimeline.centerRemainingCapacity,
     reservedUtilizationPercent:
-      effectiveCenterCapacity > 0
-        ? Math.round((centerPeakAllocated / effectiveCenterCapacity) * 100)
+      baseTimeline.effectiveCenterCapacity > 0
+        ? Math.round(
+            (baseTimeline.centerPeakAllocated /
+              baseTimeline.effectiveCenterCapacity) *
+              100
+          )
         : 100,
     physicallyPresentCount: checkedInBookings.length,
     activeExceptionsCount: exceptions.length,
@@ -1160,6 +1553,7 @@ export async function upsertCenterBookingPolicy(params: {
   modificationCutoffMinutes?: number;
   holdDurationMinutes?: number;
   overnightSafetyPolicyVerified?: boolean;
+  staffingAssignmentMode?: StaffingAssignmentMode;
   cancellationPolicyText?: string | null;
   reason: string;
   admin: AuthenticatedAdmin;
@@ -1213,6 +1607,10 @@ export async function upsertCenterBookingPolicy(params: {
           holdDurationMinutes: params.holdDurationMinutes ?? 15,
           overnightSafetyPolicyVerified:
             params.overnightSafetyPolicyVerified ?? false,
+          staffingAssignmentMode:
+            params.staffingAssignmentMode ??
+            existing.staffingAssignmentMode ??
+            "ROSTER_RATIO_WITH_OPTIONAL_NAMED",
           cancellationPolicyText: params.cancellationPolicyText ?? null,
           updatedBy: params.admin.id,
           updatedAt: now,
@@ -1245,6 +1643,9 @@ export async function upsertCenterBookingPolicy(params: {
           holdDurationMinutes: params.holdDurationMinutes ?? 15,
           overnightSafetyPolicyVerified:
             params.overnightSafetyPolicyVerified ?? false,
+          staffingAssignmentMode:
+            params.staffingAssignmentMode ??
+            "ROSTER_RATIO_WITH_OPTIONAL_NAMED",
           cancellationPolicyText: params.cancellationPolicyText ?? null,
           updatedBy: params.admin.id,
           createdAt: now,
@@ -1288,136 +1689,10 @@ export async function upsertCenterBookingPolicy(params: {
 // ==========================================
 
 export async function inspectPhase3HistoricalBookingImpact(now = new Date()) {
-  const [allCenters, allBookings, allChildren, allAllocations, allPolicies, allRules] =
-    await Promise.all([
-      db.select().from(centers),
-      db.select().from(bookings),
-      db.select().from(children),
-      db.select().from(bookingAllocations),
-      db.select().from(centerBookingPolicies),
-      db.select().from(capacityRules),
-    ]);
-
-  const centerMap = new Map(allCenters.map((c) => [c.id, c]));
-  const childMap = new Map(allChildren.map((ch) => [ch.id, ch]));
-  const policyCenterIds = new Set(allPolicies.map((p) => p.centerId));
-  const allocationsByBooking = new Map<string, number>();
-  for (const alloc of allAllocations) {
-    if (["HELD", "CONFIRMED", "CHECKED_IN"].includes(alloc.status)) {
-      allocationsByBooking.set(
-        alloc.bookingId,
-        (allocationsByBooking.get(alloc.bookingId) ?? 0) + 1
-      );
-    }
-  }
-
-  const centersMissingTimezone = allCenters
-    .filter((c) => !isValidIanaTimeZone(c.timezone))
-    .map((c) => ({ centerId: c.id, name: c.name }));
-
-  const centersMissingBookingPolicy = allCenters
-    .filter((c) => !policyCenterIds.has(c.id))
-    .map((c) => ({ centerId: c.id, name: c.name }));
-
-  const futureActiveUnallocated = allBookings.filter(
-    (b) =>
-      (b.status === "CONFIRMED" || b.status === "CHECKED_IN") &&
-      b.endTime > now &&
-      (allocationsByBooking.get(b.id) ?? 0) === 0
+  const { inspectHistoricalBookingReconciliation } = await import(
+    "./booking-reconciliation.service"
   );
-
-  const safeToBackfill: Array<{
-    bookingId: string;
-    bookingReference: string;
-    centerId: string;
-    ageGroup: string;
-    startTime: string;
-    endTime: string;
-  }> = [];
-
-  const conflictingOrInvalid: Array<{
-    bookingId: string;
-    bookingReference: string;
-    centerId: string;
-    reasons: string[];
-  }> = [];
-
-  for (const bk of futureActiveUnallocated) {
-    const reasons: string[] = [];
-    const center = centerMap.get(bk.centerId);
-    const child = childMap.get(bk.childId);
-    const resolvedAgeGroup = bk.ageGroup || child?.ageGroup || null;
-
-    if (!center) reasons.push("Associated centre record missing.");
-    if (bk.endTime <= bk.startTime) reasons.push("Invalid booking time range.");
-    if (!resolvedAgeGroup) {
-      reasons.push("Missing child age group for capacity rule mapping.");
-    } else if (center) {
-      const rule = allRules.find(
-        (r) =>
-          r.centerId === center.id &&
-          r.isActive &&
-          r.ageGroup.trim().toLowerCase() === resolvedAgeGroup.trim().toLowerCase()
-      );
-      if (!rule) {
-        reasons.push(
-          `No active capacity rule for age group "${resolvedAgeGroup}" at ${center.name}.`
-        );
-      } else {
-        const overlappingSameCenter = futureActiveUnallocated.filter(
-          (other) =>
-            other.centerId === bk.centerId &&
-            intervalsOverlap(bk.startTime, bk.endTime, other.startTime, other.endTime)
-        );
-        if (overlappingSameCenter.length > center.approvedCapacity) {
-          reasons.push(
-            `Overlapping future bookings (${overlappingSameCenter.length}) exceed approved centre capacity (${center.approvedCapacity}).`
-          );
-        }
-      }
-    }
-
-    if (reasons.length > 0) {
-      conflictingOrInvalid.push({
-        bookingId: bk.id,
-        bookingReference: bk.bookingReference,
-        centerId: bk.centerId,
-        reasons,
-      });
-    } else if (resolvedAgeGroup) {
-      safeToBackfill.push({
-        bookingId: bk.id,
-        bookingReference: bk.bookingReference,
-        centerId: bk.centerId,
-        ageGroup: resolvedAgeGroup,
-        startTime: bk.startTime.toISOString(),
-        endTime: bk.endTime.toISOString(),
-      });
-    }
-  }
-
-  return {
-    generatedAt: now.toISOString(),
-    readOnly: true,
-    totalExistingBookings: allBookings.length,
-    historicalBookingsPreservedWithoutFabricatedAllocations: allBookings.filter(
-      (b) => b.endTime <= now
-    ).length,
-    centersMissingTimezoneCount: centersMissingTimezone.length,
-    centersMissingTimezone,
-    centersMissingBookingPolicyCount: centersMissingBookingPolicy.length,
-    centersMissingBookingPolicy,
-    futureActiveBookingsMissingAllocationCount: futureActiveUnallocated.length,
-    safeToBackfillCount: safeToBackfill.length,
-    safeToBackfill,
-    conflictingOrInvalidCount: conflictingOrInvalid.length,
-    conflictingOrInvalid,
-    remediationGuidance: [
-      "Configure explicit IANA timezones and approved booking policies on each centre before activating Phase 3 booking confirmation.",
-      "Do NOT fabricate capacity allocations for historical/past bookings.",
-      "Resolve any conflicting future bookings manually before running controlled allocation backfill.",
-    ],
-  };
+  return inspectHistoricalBookingReconciliation(now);
 }
 
 export { assertValidCenterTimeZone };

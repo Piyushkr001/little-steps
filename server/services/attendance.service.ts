@@ -19,11 +19,17 @@ import type {
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import {
+  checkScopedIdempotencyInsideTx,
+  formatActorScopedColumnKey,
+  recordScopedIdempotencyCompletionInsideTx,
+} from "./booking-idempotency.service";
+import {
   enqueueBookingNotification,
   flushBookingNotificationOutbox,
 } from "./booking-notifications.service";
 import { getEnrichedBookingById } from "./booking.service";
 import { acquireCenterCapacityLocks } from "./capacity.service";
+import { verifyCheckoutPickupInsideTx } from "./pickup-authorization.service";
 
 async function lockRowForUpdate<T>(queryBuilder: {
   for?: (strength: "update") => Promise<T[]>;
@@ -87,25 +93,10 @@ export async function checkInChild(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
-  const txResult = await db.transaction(async (tx) => {
-    // Idempotency replay check
-    if (params.idempotencyKey) {
-      const [existingEvent] = await tx
-        .select()
-        .from(attendanceEvents)
-        .where(eq(attendanceEvents.idempotencyKey, params.idempotencyKey))
-        .limit(1);
-      if (existingEvent) {
-        return {
-          bookingId: existingEvent.bookingId,
-          eventId: existingEvent.id,
-          eventType: existingEvent.eventType as AttendanceEventType,
-          idempotentReplay: true,
-          outboxIds: [] as string[],
-        };
-      }
-    }
+  const actorId = params.actingProviderId || params.admin.id;
+  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
 
+  const txResult = await db.transaction(async (tx) => {
     const [preBooking] = await tx
       .select()
       .from(bookings)
@@ -115,6 +106,21 @@ export async function checkInChild(params: {
     if (!preBooking) {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
+
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CHECK_IN",
+      targetResourceId: params.bookingId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        bookingId: params.bookingId,
+        centerId: params.centerId ?? preBooking.centerId,
+        childId: params.childId ?? preBooking.childId,
+        authorizedGuardianName: params.authorizedGuardianName,
+        authorizedGuardianRelationship: params.authorizedGuardianRelationship,
+      },
+    });
 
     if (params.centerId && preBooking.centerId !== params.centerId) {
       throw new AdminAuthError(
@@ -141,6 +147,19 @@ export async function checkInChild(params: {
         "Providers cannot check in children for another provider's centre.",
         403
       );
+    }
+
+    if (idemp.replay && idemp.existingRecord?.resultResourceId) {
+      const snap = (idemp.existingRecord.responseSnapshot ?? {}) as {
+        eventType?: AttendanceEventType;
+      };
+      return {
+        bookingId: preBooking.id,
+        eventId: idemp.existingRecord.resultResourceId,
+        eventType: snap.eventType ?? ("CHECK_IN" as AttendanceEventType),
+        idempotentReplay: true,
+        outboxIds: [] as string[],
+      };
     }
 
     await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
@@ -320,7 +339,7 @@ export async function checkInChild(params: {
           params.authorizedGuardianRelationship.trim(),
         pickupVerified: false,
         notes: params.notes ?? null,
-        idempotencyKey: params.idempotencyKey ?? null,
+        idempotencyKey: formatActorScopedColumnKey(actorId, idemp.key),
         createdAt: new Date(),
       })
       .returning();
@@ -373,6 +392,19 @@ export async function checkInChild(params: {
     );
     if (outboxId) outboxIds.push(outboxId);
 
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CHECK_IN",
+      targetResourceId: booking.id,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: createdEvent.id,
+      responseStatusCode: 200,
+      responseSnapshot: { bookingId: booking.id, eventType },
+      now,
+    });
+
     return {
       bookingId: booking.id,
       eventId: createdEvent.id,
@@ -395,12 +427,14 @@ export async function checkInChild(params: {
 }
 
 /**
- * Authorized Child Checkout:
- * - Verifies booking is CHECKED_IN (prevents duplicate checkout via idempotencyKey or 409)
- * - Strictly requires `pickupVerified === true` and authorized guardian identity/verification method
+ * Authorized Child Checkout (Phase 3.1 Hardened):
+ * - Verifies booking is CHECKED_IN (handles duplicate checkout via scoped idempotency or 409)
+ * - NEVER trusts client `pickupVerified: true` alone: requires verified registered parent,
+ *   ACTIVE guardian-confirmed `authorized_pickups` delegate (+ HMAC PIN when GUARDIAN_PIN),
+ *   or controlled dual-admin emergency override (`attendance:override_pickup`)
  * - Detects late pickup (past `endTime + checkOutGraceMinutes`) and supports overnight checkout
  * - Transitions booking to COMPLETED, releases allocation, updates physical occupancy ONLY now
- * - Appends immutable CHECK_OUT (and LATE_PICKUP when late) attendance event(s) + audit + notification.
+ * - Appends immutable CHECK_OUT / LATE_PICKUP attendance event + audit + parent alert.
  */
 export async function checkOutChild(params: {
   bookingId: string;
@@ -415,6 +449,14 @@ export async function checkOutChild(params: {
     | "AUTHORIZED_PICKUP_LIST"
     | "ADMIN_VERIFIED_OVERRIDE";
   pickupVerified: boolean;
+  authorizedPickupId?: string | null;
+  guardianPin?: string;
+  emergencyOverride?: {
+    reason: string;
+    secondApproverAdminId: string;
+    identityDocumentVerified: boolean;
+    identityVerificationNotes: string;
+  };
   notes?: string;
   idempotencyKey?: string;
   actingProviderId?: string | null;
@@ -430,24 +472,10 @@ export async function checkOutChild(params: {
     );
   }
 
-  const txResult = await db.transaction(async (tx) => {
-    if (params.idempotencyKey) {
-      const [existingEvent] = await tx
-        .select()
-        .from(attendanceEvents)
-        .where(eq(attendanceEvents.idempotencyKey, params.idempotencyKey))
-        .limit(1);
-      if (existingEvent) {
-        return {
-          bookingId: existingEvent.bookingId,
-          eventId: existingEvent.id,
-          latePickup: existingEvent.eventType === "LATE_PICKUP",
-          idempotentReplay: true,
-          outboxIds: [] as string[],
-        };
-      }
-    }
+  const actorId = params.actingProviderId || params.admin.id;
+  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
 
+  const txResult = await db.transaction(async (tx) => {
     const [preBooking] = await tx
       .select()
       .from(bookings)
@@ -457,6 +485,23 @@ export async function checkOutChild(params: {
     if (!preBooking) {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
+
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CHECK_OUT",
+      targetResourceId: params.bookingId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        bookingId: params.bookingId,
+        centerId: params.centerId ?? preBooking.centerId,
+        childId: params.childId ?? preBooking.childId,
+        authorizedGuardianName: params.authorizedGuardianName,
+        authorizedGuardianRelationship: params.authorizedGuardianRelationship,
+        pickupVerificationMethod: params.pickupVerificationMethod,
+        authorizedPickupId: params.authorizedPickupId ?? null,
+      },
+    });
 
     if (params.centerId && preBooking.centerId !== params.centerId) {
       throw new AdminAuthError(
@@ -483,6 +528,21 @@ export async function checkOutChild(params: {
         "Providers cannot check out children for another provider's centre.",
         403
       );
+    }
+
+    if (idemp.replay && idemp.existingRecord?.resultResourceId) {
+      const snap = (idemp.existingRecord.responseSnapshot ?? {}) as {
+        latePickup?: boolean;
+        lateMinutes?: number;
+      };
+      return {
+        bookingId: preBooking.id,
+        eventId: idemp.existingRecord.resultResourceId,
+        latePickup: Boolean(snap.latePickup),
+        lateMinutes: snap.lateMinutes ?? 0,
+        idempotentReplay: true,
+        outboxIds: [] as string[],
+      };
     }
 
     await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
@@ -531,7 +591,11 @@ export async function checkOutChild(params: {
         .where(eq(centerBookingPolicies.centerId, booking.centerId))
         .limit(1),
       tx
-        .select({ id: centers.id, name: centers.name, approvedCapacity: centers.approvedCapacity })
+        .select({
+          id: centers.id,
+          name: centers.name,
+          approvedCapacity: centers.approvedCapacity,
+        })
         .from(centers)
         .where(eq(centers.id, booking.centerId))
         .limit(1),
@@ -545,6 +609,27 @@ export async function checkOutChild(params: {
     const policy = policyRows[0] ?? null;
     const center = centerRows[0];
     const parent = parentRows[0] ?? null;
+
+    // Authoritative Phase 3.1 server-side pickup verification (blocks spoofed client pickupVerified: true)
+    const pickupResult = await verifyCheckoutPickupInsideTx(tx, {
+      bookingId: booking.id,
+      bookingReference: booking.bookingReference,
+      childId: booking.childId,
+      parentId: booking.parentId,
+      centerId: booking.centerId,
+      centerName: center?.name ?? "Daycare Centre",
+      checkoutTimestamp: now,
+      authorizedGuardianName: params.authorizedGuardianName,
+      authorizedGuardianRelationship: params.authorizedGuardianRelationship,
+      pickupVerificationMethod: params.pickupVerificationMethod,
+      pickupVerified: params.pickupVerified,
+      authorizedPickupId: params.authorizedPickupId,
+      guardianPin: params.guardianPin,
+      emergencyOverride: params.emergencyOverride,
+      admin: params.admin,
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    });
 
     const checkoutGraceMin = policy?.checkOutGraceMinutes ?? 15;
     const latePickup =
@@ -618,15 +703,17 @@ export async function checkOutChild(params: {
         eventTimestamp: now,
         performedBy: params.admin.id,
         performedByRole: params.admin.role,
-        authorizedGuardianName: params.authorizedGuardianName.trim(),
-        authorizedGuardianRelationship:
-          params.authorizedGuardianRelationship.trim(),
+        authorizedGuardianName: pickupResult.verifiedPersonName,
+        authorizedGuardianRelationship: pickupResult.verifiedRelationship,
         pickupVerificationMethod: params.pickupVerificationMethod,
         pickupVerified: true,
+        authorizedPickupId: pickupResult.authorizedPickupId,
+        overrideApprovedBy: pickupResult.overrideApprovedBy,
+        overrideReason: pickupResult.overrideReason,
         notes: latePickup
           ? `${params.notes ? `${params.notes} ` : ""}(Late pickup: ${lateMinutes} min past scheduled end)`
           : params.notes ?? null,
-        idempotencyKey: params.idempotencyKey ?? null,
+        idempotencyKey: formatActorScopedColumnKey(actorId, idemp.key),
         createdAt: new Date(),
       })
       .returning();
@@ -637,8 +724,8 @@ export async function checkOutChild(params: {
       toStatus: "COMPLETED",
       changedBy: params.admin.id,
       reason: latePickup
-        ? `Authorized late pickup (+${lateMinutes} min) by ${params.authorizedGuardianName} via ${params.pickupVerificationMethod}.`
-        : `Authorized checkout by ${params.authorizedGuardianName} via ${params.pickupVerificationMethod}.`,
+        ? `Authorized late pickup (+${lateMinutes} min) by ${pickupResult.verifiedPersonName} via ${params.pickupVerificationMethod} (${pickupResult.authorizationBasis}).`
+        : `Authorized checkout by ${pickupResult.verifiedPersonName} via ${params.pickupVerificationMethod} (${pickupResult.authorizationBasis}).`,
       createdAt: now,
     });
 
@@ -649,13 +736,16 @@ export async function checkOutChild(params: {
         action: latePickup ? "CHILD_LATE_PICKUP_CHECKED_OUT" : "CHILD_CHECKED_OUT",
         entityType: "BOOKING",
         entityId: booking.id,
-        summary: `Checked out child for booking ${booking.bookingReference} (${eventType}); physical occupancy now ${newPhysicalOccupancy}/${center?.approvedCapacity ?? 0}`,
+        summary: `Checked out child for booking ${booking.bookingReference} (${eventType}, basis=${pickupResult.authorizationBasis}); physical occupancy now ${newPhysicalOccupancy}/${center?.approvedCapacity ?? 0}`,
         previousState: { status: "CHECKED_IN" },
         newState: {
           status: "COMPLETED",
           eventType,
           lateMinutes,
           pickupVerificationMethod: params.pickupVerificationMethod,
+          authorizationBasis: pickupResult.authorizationBasis,
+          authorizedPickupId: pickupResult.authorizedPickupId,
+          overrideApprovedBy: pickupResult.overrideApprovedBy,
           attendanceEventId: createdEvent.id,
           physicalOccupancy: newPhysicalOccupancy,
         },
@@ -665,7 +755,7 @@ export async function checkOutChild(params: {
       tx
     );
 
-    const outboxIds: string[] = [];
+    const outboxIds: string[] = [...pickupResult.outboxIds];
     const outboxId = await enqueueBookingNotification(
       {
         bookingId: booking.id,
@@ -674,18 +764,32 @@ export async function checkOutChild(params: {
         audienceRole: "PARENT",
         eventType: "CHECK_OUT_COMPLETED",
         title: `Child Checked Out (${booking.bookingReference})`,
-        message: `Authorized checkout completed at ${center?.name ?? "centre"} at ${now.toISOString()} (${params.authorizedGuardianName}).`,
+        message: `Authorized checkout completed at ${center?.name ?? "centre"} at ${now.toISOString()} (${pickupResult.verifiedPersonName}).`,
         idempotencyKey: `CHECK_OUT:${booking.id}`,
       },
       tx
     );
     if (outboxId) outboxIds.push(outboxId);
 
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CHECK_OUT",
+      targetResourceId: booking.id,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: createdEvent.id,
+      responseStatusCode: 200,
+      responseSnapshot: { bookingId: booking.id, eventType, latePickup, lateMinutes },
+      now,
+    });
+
     return {
       bookingId: booking.id,
       eventId: createdEvent.id,
       latePickup,
       lateMinutes,
+      authorizationBasis: pickupResult.authorizationBasis,
       idempotentReplay: false,
       outboxIds,
     };
@@ -721,11 +825,44 @@ export async function recordAttendanceCorrection(params: {
   reason: string;
   authorizedGuardianName?: string;
   notes?: string;
+  idempotencyKey?: string;
   admin: AuthenticatedAdmin;
   ipAddress?: string;
   userAgent?: string;
 }) {
   return db.transaction(async (tx) => {
+    const now = new Date();
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId: params.admin.id,
+      actorScope: "ADMIN",
+      operation: "ATTENDANCE_CORRECTION",
+      targetResourceId: params.bookingId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        bookingId: params.bookingId,
+        correctsEventId: params.correctsEventId ?? null,
+        correctedEventType: params.correctedEventType,
+        correctedTimestamp: params.correctedTimestamp.toISOString(),
+        reason: params.reason,
+      },
+      now,
+    });
+
+    if (idemp.replay && idemp.existingRecord?.resultResourceId) {
+      const [existingRow] = await tx
+        .select()
+        .from(attendanceEvents)
+        .where(eq(attendanceEvents.id, idemp.existingRecord.resultResourceId))
+        .limit(1);
+      if (existingRow) {
+        return {
+          ...existingRow,
+          eventTimestamp: existingRow.eventTimestamp.toISOString(),
+          createdAt: existingRow.createdAt.toISOString(),
+        };
+      }
+    }
+
     const [booking] = await tx
       .select()
       .from(bookings)
@@ -807,6 +944,19 @@ export async function recordAttendanceCorrection(params: {
       },
       tx
     );
+
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId: params.admin.id,
+      actorScope: "ADMIN",
+      operation: "ATTENDANCE_CORRECTION",
+      targetResourceId: booking.id,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: created.id,
+      responseStatusCode: 201,
+      responseSnapshot: { correctionEventId: created.id },
+      now,
+    });
 
     return {
       ...created,

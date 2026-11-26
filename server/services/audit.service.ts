@@ -39,6 +39,10 @@ const SENSITIVE_AUDIT_KEYS = new Set([
   "allergies",
   "childfullname",
   "dateofbirth",
+  "pinhash",
+  "guardianpin",
+  "guardianchallengehash",
+  "guardianverificationcode",
 ]);
 
 /**

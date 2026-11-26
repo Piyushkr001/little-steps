@@ -20,6 +20,7 @@ export function StatusPill({ status }: { status: string }) {
       "CHECK_IN",
       "CHECK_OUT",
       "ASSIGNED",
+      "DELIVERED",
     ].includes(normalized)
   ) {
     colorClass =
@@ -27,6 +28,9 @@ export function StatusPill({ status }: { status: string }) {
   } else if (
     [
       "PENDING",
+      "PROCESSING",
+      "PENDING_GUARDIAN",
+      "RETRY_SCHEDULED",
       "SCANNING",
       "UNDER_REVIEW",
       "REQUESTED",
@@ -51,6 +55,9 @@ export function StatusPill({ status }: { status: string }) {
   } else if (
     [
       "REJECTED",
+      "REVOKED",
+      "FAILED",
+      "PERMANENTLY_FAILED",
       "SUSPENDED",
       "DISABLED",
       "CANCELLED",

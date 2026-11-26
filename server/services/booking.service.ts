@@ -6,6 +6,7 @@ import {
   bookingAllocations,
   bookings,
   bookingStatusHistory,
+  capacityRules,
   caregiverAssignments,
   caregivers,
   caregiverShifts,
@@ -26,6 +27,11 @@ import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import { checkCenterAvailability } from "./availability.service";
 import {
+  checkScopedIdempotencyInsideTx,
+  formatActorScopedColumnKey,
+  recordScopedIdempotencyCompletionInsideTx,
+} from "./booking-idempotency.service";
+import {
   enqueueBookingNotification,
   flushBookingNotificationOutbox,
 } from "./booking-notifications.service";
@@ -33,11 +39,21 @@ import { calculateBookingQuote } from "./booking-pricing.service";
 import {
   acquireCenterCapacityLocks,
   CAPACITY_CONSUMING_ALLOCATION_STATUSES,
+  parseCaregiverRatio,
 } from "./capacity.service";
 import {
+  ACTIVE_ASSIGNMENT_STATUSES,
   ACTIVE_SHIFT_STATUSES,
+  computePeakCaregiverAssignments,
   evaluateCaregiverEligibility,
+  shiftCoversIntervalWithoutBreakGap,
 } from "./caregiver-scheduling.service";
+import {
+  assertChildAgeEligibleForBooking,
+  evaluateChildAgeEligibility,
+} from "./child-eligibility.service";
+import { listBookingNotificationOutbox } from "./notification-outbox.worker";
+import { listChildAuthorizedPickups } from "./pickup-authorization.service";
 
 async function lockRowForUpdate<T>(queryBuilder: {
   for?: (strength: "update") => Promise<T[]>;
@@ -147,8 +163,12 @@ export async function validateChildOwnershipAndEligibility(
 }
 
 /**
- * Helper used inside a transaction to attach requested or eligible verified caregivers
- * when confirming/rescheduling a booking.
+ * Authoritative transactional caregiver assignment enforcement (Section 4):
+ * - Enforces centre `staffingAssignmentMode` (`NAMED_SHIFT_REQUIRED` vs `ROSTER_RATIO_WITH_OPTIONAL_NAMED`).
+ * - NEVER inserts a `caregiver_assignments` row with `shiftId: null`!
+ * - Verifies caregiver belongs to centre, is active, `VERIFIED`, non-expired, and not suspended.
+ * - Verifies assigned shift covers `[startTime, endTime)` without scheduled break gaps and supports `ageGroup`.
+ * - Prevents exceeding concurrent caregiver supervision limits (`Math.min(shift.maxConcurrentChildren, ratio.childrenPerStaff)`).
  */
 async function attachCaregiversInsideTx(
   tx: DbClientOrTx,
@@ -163,27 +183,75 @@ async function attachCaregiversInsideTx(
     now: Date;
   }
 ): Promise<void> {
-  if (!params.caregiverIds || params.caregiverIds.length === 0) {
+  const [policyRows, ruleRows] = await Promise.all([
+    tx
+      .select()
+      .from(centerBookingPolicies)
+      .where(eq(centerBookingPolicies.centerId, params.centerId))
+      .limit(1),
+    tx
+      .select()
+      .from(capacityRules)
+      .where(
+        and(
+          eq(capacityRules.centerId, params.centerId),
+          eq(capacityRules.isActive, true)
+        )
+      ),
+  ]);
+
+  const policy = policyRows[0];
+  const dedupedCaregiverIds = Array.from(
+    new Set((params.caregiverIds ?? []).filter(Boolean))
+  );
+
+  if (dedupedCaregiverIds.length === 0) {
+    if (policy?.staffingAssignmentMode === "NAMED_SHIFT_REQUIRED") {
+      throw new AdminAuthError(
+        "NAMED_CAREGIVER_ASSIGNMENT_REQUIRED",
+        "Centre booking policy requires at least one named, shift-verified caregiver assignment before confirming a booking.",
+        400
+      );
+    }
     return;
   }
 
-  const centerCaregivers = await tx
-    .select()
-    .from(caregivers)
-    .where(eq(caregivers.centerId, params.centerId));
+  const matchedRule = ruleRows.find(
+    (r) =>
+      r.ageGroup.trim().toLowerCase() === params.ageGroup.trim().toLowerCase()
+  );
+  const parsedRatio = matchedRule ? parseCaregiverRatio(matchedRule) : null;
+
+  const [centerCaregivers, activeShifts, existingAssignments] =
+    await Promise.all([
+      tx
+        .select()
+        .from(caregivers)
+        .where(eq(caregivers.centerId, params.centerId)),
+      tx
+        .select()
+        .from(caregiverShifts)
+        .where(
+          and(
+            eq(caregiverShifts.centerId, params.centerId),
+            inArray(caregiverShifts.status, [...ACTIVE_SHIFT_STATUSES])
+          )
+        ),
+      tx
+        .select()
+        .from(caregiverAssignments)
+        .where(
+          and(
+            eq(caregiverAssignments.centerId, params.centerId),
+            inArray(caregiverAssignments.status, [...ACTIVE_ASSIGNMENT_STATUSES])
+          )
+        ),
+    ]);
+
   const cgMap = new Map(centerCaregivers.map((c) => [c.id, c]));
+  const normAgeGroup = params.ageGroup.trim().toLowerCase();
 
-  const activeShifts = await tx
-    .select()
-    .from(caregiverShifts)
-    .where(
-      and(
-        eq(caregiverShifts.centerId, params.centerId),
-        inArray(caregiverShifts.status, [...ACTIVE_SHIFT_STATUSES])
-      )
-    );
-
-  for (const cgId of Array.from(new Set(params.caregiverIds))) {
+  for (const cgId of dedupedCaregiverIds) {
     const cg = cgMap.get(cgId);
     if (!cg) {
       throw new AdminAuthError(
@@ -192,6 +260,7 @@ async function attachCaregiversInsideTx(
         400
       );
     }
+
     const elig = evaluateCaregiverEligibility(
       cg,
       params.centerId,
@@ -204,17 +273,53 @@ async function attachCaregiversInsideTx(
         400
       );
     }
-    const shift = activeShifts.find(
+
+    const coveringShift = activeShifts.find(
       (s) =>
         s.caregiverId === cgId &&
-        s.shiftStart.getTime() <= params.startTime.getTime() &&
-        s.shiftEnd.getTime() >= params.endTime.getTime()
+        (s.supportedAgeGroups ?? []).some(
+          (ag) => ag.trim().toLowerCase() === normAgeGroup
+        ) &&
+        shiftCoversIntervalWithoutBreakGap(s, params.startTime, params.endTime)
     );
+
+    if (!coveringShift) {
+      throw new AdminAuthError(
+        "CAREGIVER_SHIFT_COVERAGE_MISSING",
+        `Caregiver ${cg.fullName} does not have an active, uninterrupted shift supporting age group "${params.ageGroup}" across the entire booking interval.`,
+        409
+      );
+    }
+
+    const cgOverlappingAssignments = existingAssignments.filter(
+      (a) => a.caregiverId === cgId
+    );
+    const peakAssigned = computePeakCaregiverAssignments(
+      cgOverlappingAssignments,
+      params.startTime,
+      params.endTime,
+      params.bookingId
+    );
+    const maxAllowed = parsedRatio
+      ? Math.min(
+          coveringShift.maxConcurrentChildren,
+          parsedRatio.childrenPerStaff
+        )
+      : coveringShift.maxConcurrentChildren;
+
+    if (peakAssigned >= maxAllowed) {
+      throw new AdminAuthError(
+        "CAREGIVER_SUPERVISION_CAPACITY_EXCEEDED",
+        `Caregiver ${cg.fullName} has reached maximum concurrent child supervision capacity (${peakAssigned}/${maxAllowed}) during this interval.`,
+        409
+      );
+    }
+
     await tx.insert(caregiverAssignments).values({
       bookingId: params.bookingId,
       caregiverId: cgId,
       centerId: params.centerId,
-      shiftId: shift?.id ?? null,
+      shiftId: coveringShift.id,
       ageGroup: params.ageGroup,
       assignedStart: params.startTime,
       assignedEnd: params.endTime,
@@ -266,40 +371,51 @@ export async function createBooking(params: {
   }
 
   const careType = normalizeCareType(params.careType);
-
-  // Fast idempotency check before entering lock
-  if (params.idempotencyKey) {
-    const [existingByKey] = await db
-      .select()
-      .from(bookings)
-      .where(eq(bookings.idempotencyKey, params.idempotencyKey))
-      .limit(1);
-    if (existingByKey) {
-      return {
-        booking: await getEnrichedBookingById(existingByKey.id),
-        idempotentReplay: true,
-      };
-    }
-  }
+  const sortedCaregiverIds = Array.from(
+    new Set((params.caregiverIds ?? []).filter(Boolean))
+  ).sort();
+  const actorId =
+    params.actingParentId || params.actingProviderId || params.admin.id;
+  const actorScope = params.actingParentId
+    ? "PARENT"
+    : params.actingProviderId
+      ? "PROVIDER"
+      : "ADMIN";
 
   const txResult = await db.transaction(async (tx) => {
-    // Re-check idempotency inside transaction after locking centre
-    await acquireCenterCapacityLocks(tx, [params.centerId]);
+    const now = new Date();
 
-    if (params.idempotencyKey) {
-      const [existingInTx] = await tx
-        .select()
-        .from(bookings)
-        .where(eq(bookings.idempotencyKey, params.idempotencyKey))
-        .limit(1);
-      if (existingInTx) {
-        return {
-          bookingId: existingInTx.id,
-          idempotentReplay: true,
-          outboxIds: [] as string[],
-        };
-      }
+    // 1. Outermost lock & scoped idempotency verification (actor + operation + target + payload fingerprint)
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CREATE_BOOKING",
+      targetResourceId: params.centerId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        parentId: params.parentId,
+        childId: params.childId,
+        centerId: params.centerId,
+        careType,
+        startTime: params.startTime.toISOString(),
+        endTime: params.endTime.toISOString(),
+        confirmImmediately: Boolean(params.confirmImmediately),
+        createTemporaryHold: Boolean(params.createTemporaryHold),
+        caregiverIds: sortedCaregiverIds,
+      },
+      now,
+    });
+
+    if (idemp.replay && idemp.existingRecord?.resultResourceId) {
+      return {
+        bookingId: idemp.existingRecord.resultResourceId,
+        idempotentReplay: true,
+        outboxIds: [] as string[],
+      };
     }
+
+    // 2. Lock centre capacity in deterministic order
+    await acquireCenterCapacityLocks(tx, [params.centerId]);
 
     const { parent, child, center } = await validateChildOwnershipAndEligibility(
       {
@@ -312,14 +428,27 @@ export async function createBooking(params: {
       tx
     );
 
-    const now = new Date();
+    // 3. Authoritative child age & age-band validation at booking date (never trusts stale label)
+    const ageEligibility = await assertChildAgeEligibleForBooking(
+      {
+        childId: child.id,
+        centerId: center.id,
+        bookingStartTime: params.startTime,
+        bookingEndTime: params.endTime,
+        requireReliableForConfirmation: Boolean(params.confirmImmediately),
+      },
+      tx
+    );
+    const matchedAgeGroup = ageEligibility.matchedAgeGroup;
+
     const availability = await checkCenterAvailability(
       {
         centerId: center.id,
         startTime: params.startTime,
         endTime: params.endTime,
         careType,
-        ageGroup: child.ageGroup,
+        ageGroup: matchedAgeGroup,
+        childId: child.id,
         childrenCount: 1,
         requestedCaregiverIds: params.caregiverIds,
         now,
@@ -331,7 +460,7 @@ export async function createBooking(params: {
       const hasEligibilityOrConfigBlocker =
         availability.configurationWarnings.length > 0 ||
         availability.unavailabilityReasons.some((r) =>
-          /not eligible to accept bookings|not approved and active|expired|in the past|not supported|closed/i.test(
+          /not eligible to accept bookings|not approved and active|expired|in the past|not supported|closed|outside .* supported age/i.test(
             r
           )
         );
@@ -366,7 +495,7 @@ export async function createBooking(params: {
         centerId: center.id,
         status: initialStatus,
         careType,
-        ageGroup: child.ageGroup,
+        ageGroup: matchedAgeGroup,
         startTime: params.startTime,
         endTime: params.endTime,
         totalAmount: quote.totalAmount,
@@ -374,7 +503,7 @@ export async function createBooking(params: {
         pricingSnapshot: quote,
         // Payment MUST NEVER be automatically marked PAID by scheduling operations
         paymentStatus: "PENDING",
-        idempotencyKey: params.idempotencyKey ?? null,
+        idempotencyKey: formatActorScopedColumnKey(actorId, idemp.key),
         hasConflict: false,
         staffingFlagged: false,
         notes: params.notes ?? null,
@@ -384,27 +513,27 @@ export async function createBooking(params: {
       .returning();
 
     if (params.confirmImmediately) {
+      await attachCaregiversInsideTx(tx, {
+        bookingId: created.id,
+        centerId: center.id,
+        ageGroup: matchedAgeGroup,
+        startTime: params.startTime,
+        endTime: params.endTime,
+        caregiverIds: params.caregiverIds,
+        actorId: params.admin.id,
+        now,
+      });
+
       await tx.insert(bookingAllocations).values({
         bookingId: created.id,
         centerId: center.id,
-        ageGroup: child.ageGroup,
+        ageGroup: matchedAgeGroup,
         allocationStart: params.startTime,
         allocationEnd: params.endTime,
         capacityUnits: 1,
         status: "CONFIRMED",
         createdAt: now,
         updatedAt: now,
-      });
-
-      await attachCaregiversInsideTx(tx, {
-        bookingId: created.id,
-        centerId: center.id,
-        ageGroup: child.ageGroup,
-        startTime: params.startTime,
-        endTime: params.endTime,
-        caregiverIds: params.caregiverIds,
-        actorId: params.admin.id,
-        now,
       });
     } else if (params.createTemporaryHold) {
       const [policy] = await tx
@@ -418,7 +547,7 @@ export async function createBooking(params: {
       await tx.insert(bookingAllocations).values({
         bookingId: created.id,
         centerId: center.id,
-        ageGroup: child.ageGroup,
+        ageGroup: matchedAgeGroup,
         allocationStart: params.startTime,
         allocationEnd: params.endTime,
         capacityUnits: 1,
@@ -454,7 +583,8 @@ export async function createBooking(params: {
           bookingReference,
           centerId: center.id,
           careType,
-          ageGroup: child.ageGroup,
+          ageGroup: matchedAgeGroup,
+          calculatedAgeMonthsAtStart: ageEligibility.calculatedAgeMonthsAtStart,
           status: initialStatus,
           totalAmount: quote.totalAmount,
           currency: quote.currency,
@@ -485,6 +615,19 @@ export async function createBooking(params: {
       tx
     );
     if (outboxId) outboxIds.push(outboxId);
+
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CREATE_BOOKING",
+      targetResourceId: params.centerId,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: created.id,
+      responseStatusCode: 201,
+      responseSnapshot: { bookingId: created.id, status: initialStatus },
+      now,
+    });
 
     return {
       bookingId: created.id,
@@ -523,7 +666,29 @@ export async function confirmBooking(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const sortedCaregiverIds = Array.from(
+    new Set((params.caregiverIds ?? []).filter(Boolean))
+  ).sort();
+  const actorId = params.actingProviderId || params.admin.id;
+  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+
   const txResult = await db.transaction(async (tx) => {
+    const now = new Date();
+
+    // 1. Outermost scoped idempotency check (actor + operation + bookingId + caregiverIds fingerprint)
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CONFIRM_BOOKING",
+      targetResourceId: params.bookingId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        bookingId: params.bookingId,
+        caregiverIds: sortedCaregiverIds,
+      },
+      now,
+    });
+
     const [preBooking] = await tx
       .select()
       .from(bookings)
@@ -545,6 +710,14 @@ export async function confirmBooking(params: {
       );
     }
 
+    if (idemp.replay) {
+      return {
+        bookingId: preBooking.id,
+        idempotentReplay: true,
+        outboxIds: [] as string[],
+      };
+    }
+
     // Lock centre FIRST, then booking row in deterministic order across ALL booking write paths
     await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
 
@@ -560,15 +733,7 @@ export async function confirmBooking(params: {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
 
-    // Idempotent handling: if already CONFIRMED and caller supplied an idempotencyKey, return cleanly without double-allocating
     if (booking.status === "CONFIRMED") {
-      if (params.idempotencyKey) {
-        return {
-          bookingId: booking.id,
-          idempotentReplay: true,
-          outboxIds: [] as string[],
-        };
-      }
       throw new AdminAuthError(
         "BOOKING_ALREADY_CONFIRMED",
         `Booking ${booking.bookingReference} is already CONFIRMED.`,
@@ -618,9 +783,20 @@ export async function confirmBooking(params: {
       throw new AdminAuthError("CENTER_NOT_FOUND", "Daycare centre not found.", 404);
     }
 
-    const ageGroup = booking.ageGroup || child.ageGroup;
+    // Revalidate child age eligibility & reliability at confirmation time
+    const ageEligibility = await assertChildAgeEligibleForBooking(
+      {
+        childId: child.id,
+        centerId: center.id,
+        bookingStartTime: booking.startTime,
+        bookingEndTime: booking.endTime,
+        requestedAgeGroup: booking.ageGroup,
+        requireReliableForConfirmation: true,
+      },
+      tx
+    );
+    const ageGroup = ageEligibility.matchedAgeGroup;
     const careType = normalizeCareType(booking.careType);
-    const now = new Date();
 
     // Transactional availability revalidation — excludes only THIS booking's existing HELD allocation
     const availability = await checkCenterAvailability(
@@ -630,6 +806,7 @@ export async function confirmBooking(params: {
         endTime: booking.endTime,
         careType,
         ageGroup,
+        childId: child.id,
         childrenCount: 1,
         requestedCaregiverIds: params.caregiverIds,
         excludeBookingId: booking.id,
@@ -643,7 +820,7 @@ export async function confirmBooking(params: {
         availability.configurationWarnings.length > 0 ||
         availability.unavailabilityReasons.some(
           (r) =>
-            /not eligible to accept bookings|not approved and active|expired|in the past|not supported|closed/i.test(
+            /not eligible to accept bookings|not approved and active|expired|in the past|not supported|closed|outside .* supported age/i.test(
               r
             )
         );
@@ -674,6 +851,18 @@ export async function confirmBooking(params: {
         tx
       ));
 
+    // Validate & insert named caregiver assignments (or enforce NAMED_SHIFT_REQUIRED policy) BEFORE committing status
+    await attachCaregiversInsideTx(tx, {
+      bookingId: booking.id,
+      centerId: booking.centerId,
+      ageGroup,
+      startTime: booking.startTime,
+      endTime: booking.endTime,
+      caregiverIds: params.caregiverIds,
+      actorId: params.admin.id,
+      now,
+    });
+
     // Promote any existing HELD allocation for this booking, or insert one CONFIRMED allocation
     const existingActiveAllocs = await tx
       .select()
@@ -701,7 +890,6 @@ export async function confirmBooking(params: {
         })
         .where(eq(bookingAllocations.id, primary.id));
 
-      // Release any extraneous duplicate holds if any existed
       for (const extra of existingActiveAllocs.slice(1)) {
         await tx
           .update(bookingAllocations)
@@ -727,17 +915,6 @@ export async function confirmBooking(params: {
       });
     }
 
-    await attachCaregiversInsideTx(tx, {
-      bookingId: booking.id,
-      centerId: booking.centerId,
-      ageGroup,
-      startTime: booking.startTime,
-      endTime: booking.endTime,
-      caregiverIds: params.caregiverIds,
-      actorId: params.admin.id,
-      now,
-    });
-
     const updatedRows = await tx
       .update(bookings)
       .set({
@@ -762,7 +939,7 @@ export async function confirmBooking(params: {
 
     const reasonText =
       params.reason?.trim() ||
-      "Confirmed transactionally after capacity and caregiver verification.";
+      "Confirmed transactionally after capacity, age eligibility, and caregiver verification.";
 
     await tx.insert(bookingStatusHistory).values({
       bookingId: booking.id,
@@ -785,6 +962,7 @@ export async function confirmBooking(params: {
         newState: {
           status: "CONFIRMED",
           ageGroup,
+          calculatedAgeMonthsAtStart: ageEligibility.calculatedAgeMonthsAtStart,
           totalAmount: finalQuote.totalAmount,
           currency: finalQuote.currency,
           policyVersion: finalQuote.policyVersion,
@@ -810,6 +988,19 @@ export async function confirmBooking(params: {
       tx
     );
     if (outboxId) outboxIds.push(outboxId);
+
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CONFIRM_BOOKING",
+      targetResourceId: booking.id,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: booking.id,
+      responseStatusCode: 200,
+      responseSnapshot: { bookingId: booking.id, status: "CONFIRMED" },
+      now,
+    });
 
     return {
       bookingId: booking.id,
@@ -884,12 +1075,30 @@ async function releaseBookingResourcesInsideTx(
 export async function rejectBooking(params: {
   bookingId: string;
   reason: string;
+  idempotencyKey?: string;
   actingProviderId?: string | null;
   admin: AuthenticatedAdmin;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorId = params.actingProviderId || params.admin.id;
+  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+
   const txResult = await db.transaction(async (tx) => {
+    const now = new Date();
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "REJECT_BOOKING",
+      targetResourceId: params.bookingId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        bookingId: params.bookingId,
+        reason: params.reason,
+      },
+      now,
+    });
+
     const [preBooking] = await tx
       .select()
       .from(bookings)
@@ -907,6 +1116,14 @@ export async function rejectBooking(params: {
         "Providers cannot reject bookings for another provider's centre.",
         403
       );
+    }
+
+    if (idemp.replay) {
+      return {
+        bookingId: preBooking.id,
+        idempotentReplay: true,
+        outboxIds: [] as string[],
+      };
     }
 
     await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
@@ -930,7 +1147,6 @@ export async function rejectBooking(params: {
       );
     }
 
-    const now = new Date();
     const releasedCount = await releaseBookingResourcesInsideTx(tx, {
       bookingId: booking.id,
       allocationTargetStatus: "RELEASED",
@@ -994,10 +1210,25 @@ export async function rejectBooking(params: {
     );
     if (outboxId) outboxIds.push(outboxId);
 
-    return { bookingId: booking.id, outboxIds };
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "REJECT_BOOKING",
+      targetResourceId: booking.id,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: booking.id,
+      responseStatusCode: 200,
+      responseSnapshot: { bookingId: booking.id, status: "REJECTED" },
+      now,
+    });
+
+    return { bookingId: booking.id, idempotentReplay: false, outboxIds };
   });
 
-  await flushBookingNotificationOutbox(txResult.outboxIds);
+  if (!txResult.idempotentReplay) {
+    await flushBookingNotificationOutbox(txResult.outboxIds);
+  }
   return getEnrichedBookingById(txResult.bookingId);
 }
 
@@ -1018,7 +1249,31 @@ export async function cancelBooking(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorId =
+    params.actingParentId || params.actingProviderId || params.admin.id;
+  const actorScope = params.actingParentId
+    ? "PARENT"
+    : params.actingProviderId
+      ? "PROVIDER"
+      : "ADMIN";
+
   const txResult = await db.transaction(async (tx) => {
+    const now = new Date();
+
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CANCEL_BOOKING",
+      targetResourceId: params.bookingId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        bookingId: params.bookingId,
+        reason: params.reason,
+        bypassCutoff: Boolean(params.bypassCutoff),
+      },
+      now,
+    });
+
     const [preBooking] = await tx
       .select()
       .from(bookings)
@@ -1045,6 +1300,14 @@ export async function cancelBooking(params: {
       );
     }
 
+    if (idemp.replay) {
+      return {
+        bookingId: preBooking.id,
+        idempotentReplay: true,
+        outboxIds: [] as string[],
+      };
+    }
+
     await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
     const [booking] = await lockRowForUpdate(
       tx
@@ -1057,15 +1320,7 @@ export async function cancelBooking(params: {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
 
-    // Duplicate cancellation handled safely when idempotencyKey supplied; otherwise explicit 409
     if (booking.status === "CANCELLED") {
-      if (params.idempotencyKey) {
-        return {
-          bookingId: booking.id,
-          idempotentReplay: true,
-          outboxIds: [] as string[],
-        };
-      }
       throw new AdminAuthError(
         "BOOKING_ALREADY_CANCELLED",
         `Booking ${booking.bookingReference} is already CANCELLED.`,
@@ -1082,7 +1337,6 @@ export async function cancelBooking(params: {
       );
     }
 
-    const now = new Date();
     const [policy] = await tx
       .select()
       .from(centerBookingPolicies)
@@ -1187,6 +1441,19 @@ export async function cancelBooking(params: {
     );
     if (outboxId) outboxIds.push(outboxId);
 
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "CANCEL_BOOKING",
+      targetResourceId: booking.id,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: booking.id,
+      responseStatusCode: 200,
+      responseSnapshot: { bookingId: booking.id, status: "CANCELLED" },
+      now,
+    });
+
     return { bookingId: booking.id, idempotentReplay: false, outboxIds };
   });
 
@@ -1215,6 +1482,7 @@ export async function rescheduleBooking(params: {
   reason: string;
   caregiverIds?: string[];
   bypassCutoff?: boolean;
+  idempotencyKey?: string;
   actingProviderId?: string | null;
   admin: AuthenticatedAdmin;
   ipAddress?: string;
@@ -1232,7 +1500,32 @@ export async function rescheduleBooking(params: {
     );
   }
 
+  const sortedCaregiverIds = Array.from(
+    new Set((params.caregiverIds ?? []).filter(Boolean))
+  ).sort();
+  const actorId = params.actingProviderId || params.admin.id;
+  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+
   const txResult = await db.transaction(async (tx) => {
+    const now = new Date();
+
+    const idemp = await checkScopedIdempotencyInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "RESCHEDULE_BOOKING",
+      targetResourceId: params.bookingId,
+      idempotencyKey: params.idempotencyKey,
+      payload: {
+        bookingId: params.bookingId,
+        newStartTime: params.newStartTime.toISOString(),
+        newEndTime: params.newEndTime.toISOString(),
+        newCareType: params.newCareType ?? null,
+        caregiverIds: sortedCaregiverIds,
+        bypassCutoff: Boolean(params.bypassCutoff),
+      },
+      now,
+    });
+
     const [preBooking] = await tx
       .select()
       .from(bookings)
@@ -1250,6 +1543,14 @@ export async function rescheduleBooking(params: {
         "Providers cannot reschedule bookings for another provider's centre.",
         403
       );
+    }
+
+    if (idemp.replay) {
+      return {
+        bookingId: preBooking.id,
+        idempotentReplay: true,
+        outboxIds: [] as string[],
+      };
     }
 
     await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
@@ -1272,7 +1573,6 @@ export async function rescheduleBooking(params: {
       );
     }
 
-    const now = new Date();
     const [policy] = await tx
       .select()
       .from(centerBookingPolicies)
@@ -1296,12 +1596,18 @@ export async function rescheduleBooking(params: {
       );
     }
 
-    const [child] = await tx
-      .select()
-      .from(children)
-      .where(eq(children.id, booking.childId))
-      .limit(1);
-    const ageGroup = booking.ageGroup || child?.ageGroup || "General";
+    // Revalidate child age eligibility on the NEW rescheduled dates (automatically handles child crossing into a new age band!)
+    const ageEligibility = await assertChildAgeEligibleForBooking(
+      {
+        childId: booking.childId,
+        centerId: booking.centerId,
+        bookingStartTime: params.newStartTime,
+        bookingEndTime: params.newEndTime,
+        requireReliableForConfirmation: booking.status === "CONFIRMED",
+      },
+      tx
+    );
+    const ageGroup = ageEligibility.matchedAgeGroup;
     const careType = normalizeCareType(params.newCareType ?? booking.careType);
 
     // Evaluate replacement interval FIRST (excluding only this booking's existing allocation)
@@ -1312,6 +1618,7 @@ export async function rescheduleBooking(params: {
         endTime: params.newEndTime,
         careType,
         ageGroup,
+        childId: booking.childId,
         childrenCount: 1,
         requestedCaregiverIds: params.caregiverIds,
         excludeBookingId: booking.id,
@@ -1324,7 +1631,7 @@ export async function rescheduleBooking(params: {
       const hasEligibilityOrConfigBlocker =
         availability.configurationWarnings.length > 0 ||
         availability.unavailabilityReasons.some((r) =>
-          /not eligible to accept bookings|not approved and active|expired|in the past|not supported|closed/i.test(
+          /not eligible to accept bookings|not approved and active|expired|in the past|not supported|closed|outside .* supported age/i.test(
             r
           )
         );
@@ -1382,7 +1689,7 @@ export async function rescheduleBooking(params: {
         .where(eq(bookingAllocations.id, oldAlloc.id));
     }
 
-    // Release old caregiver assignments and bind new ones if provided
+    // Release old caregiver assignments and bind/validate new ones if CONFIRMED
     await tx
       .update(caregiverAssignments)
       .set({ status: "RELEASED", updatedAt: now })
@@ -1397,7 +1704,7 @@ export async function rescheduleBooking(params: {
         )
       );
 
-    if (booking.status === "CONFIRMED" && params.caregiverIds?.length) {
+    if (booking.status === "CONFIRMED") {
       await attachCaregiversInsideTx(tx, {
         bookingId: booking.id,
         centerId: booking.centerId,
@@ -1448,12 +1755,15 @@ export async function rescheduleBooking(params: {
           startTime: booking.startTime.toISOString(),
           endTime: booking.endTime.toISOString(),
           careType: booking.careType,
+          ageGroup: booking.ageGroup,
           totalAmount: booking.totalAmount,
         },
         newState: {
           startTime: params.newStartTime.toISOString(),
           endTime: params.newEndTime.toISOString(),
           careType,
+          ageGroup,
+          crossedAgeGroupThreshold: ageEligibility.crossedAgeGroupThreshold,
           totalAmount: newQuote.totalAmount,
           currency: newQuote.currency,
         },
@@ -1484,10 +1794,25 @@ export async function rescheduleBooking(params: {
     );
     if (outboxId) outboxIds.push(outboxId);
 
-    return { bookingId: booking.id, outboxIds };
+    await recordScopedIdempotencyCompletionInsideTx(tx, {
+      actorId,
+      actorScope,
+      operation: "RESCHEDULE_BOOKING",
+      targetResourceId: booking.id,
+      key: idemp.key,
+      fingerprint: idemp.fingerprint,
+      resultResourceId: booking.id,
+      responseStatusCode: 200,
+      responseSnapshot: { bookingId: booking.id, status: booking.status },
+      now,
+    });
+
+    return { bookingId: booking.id, idempotentReplay: false, outboxIds };
   });
 
-  await flushBookingNotificationOutbox(txResult.outboxIds);
+  if (!txResult.idempotentReplay) {
+    await flushBookingNotificationOutbox(txResult.outboxIds);
+  }
   return getEnrichedBookingById(txResult.bookingId);
 }
 
@@ -1890,6 +2215,26 @@ export async function getEnrichedBookingById(bookingId: string) {
   const child = childRows[0] ?? null;
   const parent = parentRows[0] ?? null;
 
+  const [ageEligibility, pickupRegistry, outboxNotifications] =
+    await Promise.all([
+      child && center
+        ? evaluateChildAgeEligibility({
+            childId: child.id,
+            centerId: center.id,
+            bookingStartTime: booking.startTime,
+            bookingEndTime: booking.endTime,
+            requestedAgeGroup: booking.ageGroup,
+            requireReliableForConfirmation: false,
+          }).catch(() => null)
+        : Promise.resolve(null),
+      child
+        ? listChildAuthorizedPickups({ childId: child.id }).catch(() => null)
+        : Promise.resolve(null),
+      listBookingNotificationOutbox({ bookingId: booking.id, limit: 20 }).catch(
+        () => []
+      ),
+    ]);
+
   return {
     id: booking.id,
     bookingReference: booking.bookingReference,
@@ -1928,8 +2273,25 @@ export async function getEnrichedBookingById(bookingId: string) {
           displayInitial: `${child.firstName.charAt(0)}.`,
           ageGroup: child.ageGroup,
           ageMonths: child.ageMonths,
+          hasDateOfBirth: Boolean(child.dateOfBirth),
+          ageVerificationSource: child.ageVerificationSource ?? null,
         }
       : null,
+    ageEligibility: ageEligibility
+      ? {
+          eligible: ageEligibility.eligible,
+          reliableForConfirmation: ageEligibility.reliableForConfirmation,
+          calculatedAgeMonthsAtStart: ageEligibility.calculatedAgeMonthsAtStart,
+          calculatedAgeMonthsAtEnd: ageEligibility.calculatedAgeMonthsAtEnd,
+          ageCalculationBasis: ageEligibility.ageCalculationBasis,
+          matchedAgeGroup: ageEligibility.matchedAgeGroup,
+          crossedAgeGroupThreshold: ageEligibility.crossedAgeGroupThreshold,
+          reasons: ageEligibility.reasons,
+          warnings: ageEligibility.warnings,
+        }
+      : null,
+    authorizedPickups: pickupRegistry?.pickups ?? [],
+    notifications: outboxNotifications,
     center: center
       ? {
           id: center.id,
@@ -1959,6 +2321,7 @@ export async function getEnrichedBookingById(bookingId: string) {
       return {
         assignmentId: a.id,
         caregiverId: a.caregiverId,
+        shiftId: a.shiftId ?? null,
         fullName: cg?.fullName ?? "Assigned Caregiver",
         roleTitle: cg?.roleTitle ?? "Caregiver",
         verificationStatus: cg?.backgroundCheckStatus ?? "UNKNOWN",

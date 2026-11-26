@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { db, type DbClientOrTx } from "../../config/db";
 import {
   adminAuditLogs,
@@ -6,6 +6,7 @@ import {
   adminSessions,
   bookings,
   capacityRules,
+  caregiverAssignments,
   caregivers,
   caregiverVerifications,
   centers,
@@ -3462,6 +3463,67 @@ export async function rejectCaregiverVerification(params: {
       createdAt: now,
     });
 
+    // Phase 3.1 Safeguarding: if a caregiver is suspended or rejected, flag any active/upcoming
+    // CONFIRMED or CHECKED_IN booking assignments for REASSIGNMENT_REQUIRED without silently
+    // cancelling confirmed bookings or removing checked-in children.
+    const activeAssignments = await safeSelectTable(() =>
+      tx
+        .select()
+        .from(caregiverAssignments)
+        .where(
+          and(
+            eq(caregiverAssignments.caregiverId, caregiver.id),
+            inArray(caregiverAssignments.status, ["ASSIGNED", "ACTIVE"])
+          )
+        )
+    );
+
+    const flaggedBookingIds: string[] = [];
+    if (activeAssignments.length > 0) {
+      const candidateBookingIds = Array.from(
+        new Set(activeAssignments.map((a) => a.bookingId))
+      );
+      const affectedBookings = await tx
+        .select()
+        .from(bookings)
+        .where(
+          and(
+            inArray(bookings.id, candidateBookingIds),
+            inArray(bookings.status, ["CONFIRMED", "CHECKED_IN"])
+          )
+        );
+
+      for (const b of affectedBookings) {
+        if (b.status === "CHECKED_IN" || b.endTime.getTime() > now.getTime()) {
+          flaggedBookingIds.push(b.id);
+          await tx
+            .update(bookings)
+            .set({
+              staffingFlagged: true,
+              staffingFlagReason: `Assigned caregiver ${caregiver.fullName} verification changed to ${nextStatus}: ${params.rejectionReason}`,
+              updatedAt: now,
+            })
+            .where(eq(bookings.id, b.id));
+        }
+      }
+
+      if (flaggedBookingIds.length > 0) {
+        await tx
+          .update(caregiverAssignments)
+          .set({
+            status: "REASSIGNMENT_REQUIRED",
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(caregiverAssignments.caregiverId, caregiver.id),
+              inArray(caregiverAssignments.bookingId, flaggedBookingIds),
+              inArray(caregiverAssignments.status, ["ASSIGNED", "ACTIVE"])
+            )
+          );
+      }
+    }
+
     await recordAdminAuditLog(
       {
         adminUserId: params.admin.id,
@@ -3471,13 +3533,14 @@ export async function rejectCaregiverVerification(params: {
           : "CAREGIVER_VERIFICATION_REJECTED",
         entityType: "CAREGIVER_VERIFICATION",
         entityId: caregiver.id,
-        summary: `${nextStatus} caregiver screening for ${caregiver.fullName}. Reason: ${params.rejectionReason}`,
+        summary: `${nextStatus} caregiver screening for ${caregiver.fullName}${flaggedBookingIds.length > 0 ? ` (${flaggedBookingIds.length} active booking(s) flagged for reassignment)` : ""}. Reason: ${params.rejectionReason}`,
         previousState: {
           backgroundCheckStatus: caregiver.backgroundCheckStatus,
         },
         newState: {
           backgroundCheckStatus: nextStatus,
           rejectionReason: params.rejectionReason,
+          flaggedBookingIds,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -3485,7 +3548,7 @@ export async function rejectCaregiverVerification(params: {
       tx
     );
 
-    return { caregiver, verifId };
+    return { caregiver, verifId, flaggedBookingIds };
   });
 
   return {
@@ -3493,6 +3556,7 @@ export async function rejectCaregiverVerification(params: {
     caregiverId: txResult.caregiver.id,
     status: nextStatus,
     rejectionReason: params.rejectionReason,
+    flaggedBookingsCount: txResult.flaggedBookingIds.length,
     reviewedBy: params.admin.email,
     reviewedAt: now.toISOString(),
   };

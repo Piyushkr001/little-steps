@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
+  Bell,
   CalendarClock,
   CalendarDays,
   CheckCircle2,
@@ -18,6 +20,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   UserCheck,
@@ -60,12 +63,15 @@ import {
   attendance as attendanceApi,
   availability as availabilityApi,
   bookings as bookingsApi,
+  caregiverScheduling as caregiverSchedulingApi,
   type CenterAttendanceSummaryResponse,
   type CenterAvailabilityResponse,
   centers as centersApi,
 } from "@/lib/api/admin-api";
 import { extractApiErrorMessage } from "@/lib/api/axios-client";
 import { StatusPill } from "../_components/StatusBadges";
+import { BookingReliabilityOpsTab } from "./_components/BookingReliabilityOpsTab";
+import { PickupAuthorizationSection } from "./_components/PickupAuthorizationSection";
 
 function formatMoney(amount: string, currency?: string | null): string {
   return currency ? `${currency} ${amount}` : amount;
@@ -84,6 +90,10 @@ function addDays(base: Date, days: number): Date {
 function toLocalDatetimeInputValue(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function mintClientIdempotencyKey(prefix: string): string {
+  return `${prefix}-${globalThis.crypto.randomUUID()}`;
 }
 
 export default function AdminBookingsPage() {
@@ -117,14 +127,20 @@ export default function AdminBookingsPage() {
     | "reject"
     | "cancel"
     | "reschedule"
+    | "reassign"
     | "checkin"
     | "checkout"
     | "noshow"
     | "correction"
   >(null);
+  const [actionIdempotencyKey, setActionIdempotencyKey] = useState("");
   const [actionReason, setActionReason] = useState("");
   const [actionSubmitting, setActionSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Caregiver reassignment fields
+  const [reassignCaregiverId, setReassignCaregiverId] = useState("");
+  const [reassignShiftId, setReassignShiftId] = useState("");
 
   // Reschedule fields
   const [reschedStart, setReschedStart] = useState("");
@@ -141,6 +157,11 @@ export default function AdminBookingsPage() {
     | "ADMIN_VERIFIED_OVERRIDE"
   >("GOVERNMENT_ID");
   const [pickupVerified, setPickupVerified] = useState(false);
+  const [selectedPickupId, setSelectedPickupId] = useState("");
+  const [guardianPin, setGuardianPin] = useState("");
+  const [overrideSecondAdminId, setOverrideSecondAdminId] = useState("");
+  const [overrideIdDocVerified, setOverrideIdDocVerified] = useState(false);
+  const [overrideIdNotes, setOverrideIdNotes] = useState("");
 
   // Attendance correction fields
   const [correctionEventType, setCorrectionEventType] = useState<
@@ -150,6 +171,7 @@ export default function AdminBookingsPage() {
 
   // New Booking dialog state
   const [createOpen, setCreateOpen] = useState(false);
+  const [createIdempotencyKey, setCreateIdempotencyKey] = useState("");
   const [newCenterId, setNewCenterId] = useState("");
   const [newParentId, setNewParentId] = useState("");
   const [newChildId, setNewChildId] = useState("");
@@ -217,6 +239,21 @@ export default function AdminBookingsPage() {
     }
   }, [activeTab, activeAttendanceCenterId, loadAttendance]);
 
+  const selectActionPanel = (
+    panel: typeof actionPanel,
+    bookingId?: string
+  ) => {
+    setActionPanel(panel);
+    setActionError(null);
+    if (panel) {
+      setActionIdempotencyKey(
+        mintClientIdempotencyKey(
+          `${panel}-${bookingId ?? selectedBooking?.id ?? "bk"}`
+        )
+      );
+    }
+  };
+
   const openBookingDetail = async (
     id: string,
     defaultPanel: typeof actionPanel = null
@@ -224,10 +261,14 @@ export default function AdminBookingsPage() {
     setDetailOpen(true);
     setDetailLoading(true);
     setSelectedBooking(null);
-    setActionPanel(defaultPanel);
-    setActionError(null);
+    selectActionPanel(defaultPanel, id);
     setActionReason("");
     setPickupVerified(false);
+    setSelectedPickupId("");
+    setGuardianPin("");
+    setOverrideSecondAdminId("");
+    setOverrideIdDocVerified(false);
+    setOverrideIdNotes("");
     try {
       const detail = await bookingsApi.getById(id);
       setSelectedBooking(detail);
@@ -241,6 +282,7 @@ export default function AdminBookingsPage() {
           : "HOURLY"
       );
       setGuardianName(detail.parent?.name ?? "");
+      setGuardianRelationship("Parent");
       setCorrectionTime(toLocalDatetimeInputValue(new Date()));
     } catch (err) {
       setError(extractApiErrorMessage(err));
@@ -267,7 +309,9 @@ export default function AdminBookingsPage() {
     if (!selectedBooking || !actionPanel || actionSubmitting) return;
     setActionSubmitting(true);
     setActionError(null);
-    const idempKey = `${actionPanel}-${selectedBooking.id}-${Date.now()}`;
+    const idempKey =
+      actionIdempotencyKey ||
+      mintClientIdempotencyKey(`${actionPanel}-${selectedBooking.id}`);
 
     try {
       if (actionPanel === "confirm") {
@@ -291,6 +335,12 @@ export default function AdminBookingsPage() {
           reason: actionReason,
           bypassCutoff: true,
         });
+      } else if (actionPanel === "reassign") {
+        await caregiverSchedulingApi.assignToBooking(selectedBooking.id, {
+          caregiverId: reassignCaregiverId.trim(),
+          shiftId: reassignShiftId.trim() || undefined,
+          reason: actionReason,
+        });
       } else if (actionPanel === "checkin") {
         await attendanceApi.checkIn(selectedBooking.id, {
           centerId: selectedBooking.center?.id,
@@ -308,6 +358,20 @@ export default function AdminBookingsPage() {
           authorizedGuardianRelationship: guardianRelationship,
           pickupVerificationMethod: pickupMethod,
           pickupVerified,
+          authorizedPickupId: selectedPickupId || null,
+          guardianPin:
+            pickupMethod === "GUARDIAN_PIN" && guardianPin.trim()
+              ? guardianPin.trim()
+              : undefined,
+          emergencyOverride:
+            pickupMethod === "ADMIN_VERIFIED_OVERRIDE"
+              ? {
+                  reason: actionReason,
+                  secondApproverAdminId: overrideSecondAdminId.trim(),
+                  identityDocumentVerified: overrideIdDocVerified,
+                  identityVerificationNotes: overrideIdNotes.trim(),
+                }
+              : undefined,
           notes: actionReason || undefined,
           idempotencyKey: idempKey,
         });
@@ -348,8 +412,9 @@ export default function AdminBookingsPage() {
         endTime: new Date(newEnd).toISOString(),
         careType: newCareType,
         ageGroup: newAgeGroup.trim(),
+        ...(newChildId.trim() ? { childId: newChildId.trim() } : {}),
         childrenCount: 1,
-      });
+      } as Parameters<typeof availabilityApi.checkCenter>[1]);
       setAvailCheck(res);
     } catch (err) {
       setCreateError(extractApiErrorMessage(err));
@@ -363,6 +428,8 @@ export default function AdminBookingsPage() {
     if (createSubmitting) return;
     setCreateSubmitting(true);
     setCreateError(null);
+    const idempKey =
+      createIdempotencyKey || mintClientIdempotencyKey("admin-create");
     try {
       await bookingsApi.create(
         {
@@ -374,8 +441,9 @@ export default function AdminBookingsPage() {
           endTime: new Date(newEnd).toISOString(),
           notes: newNotes.trim() || undefined,
           confirmImmediately,
+          idempotencyKey: idempKey,
         },
-        `admin-create-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        idempKey
       );
       setCreateOpen(false);
       setAvailCheck(null);
@@ -448,6 +516,7 @@ export default function AdminBookingsPage() {
             onClick={() => {
               setCreateError(null);
               setAvailCheck(null);
+              setCreateIdempotencyKey(mintClientIdempotencyKey("admin-create"));
               setCreateOpen(true);
             }}
             className="rounded-xl bg-[#087F78] text-white hover:bg-[#06655F]"
@@ -531,6 +600,10 @@ export default function AdminBookingsPage() {
           <TabsTrigger value="attendance" className="gap-1.5 text-xs">
             <ClipboardCheck className="h-3.5 w-3.5" />
             Attendance & Occupancy
+          </TabsTrigger>
+          <TabsTrigger value="reliability" className="gap-1.5 text-xs">
+            <Activity className="h-3.5 w-3.5" />
+            Reliability & Reconciliation
           </TabsTrigger>
         </TabsList>
 
@@ -1126,6 +1199,11 @@ export default function AdminBookingsPage() {
             </>
           )}
         </TabsContent>
+
+        {/* TAB 4: NOTIFICATION OUTBOX, HOLD MAINTENANCE & HISTORICAL RECONCILIATION */}
+        <TabsContent value="reliability">
+          <BookingReliabilityOpsTab selectedCenterId={selectedCenterId} />
+        </TabsContent>
       </Tabs>
 
       {/* BOOKING DETAIL, LIFECYCLE & ATTENDANCE DIALOG */}
@@ -1259,10 +1337,24 @@ export default function AdminBookingsPage() {
               {/* Assigned Caregivers & Capacity Allocations */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-xl border border-slate-200/80 p-3 dark:border-slate-800">
-                  <p className="mb-1.5 font-bold text-slate-800 dark:text-slate-200">
-                    Assigned Caregivers (
-                    {selectedBooking.assignedCaregivers?.length ?? 0})
-                  </p>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <p className="font-bold text-slate-800 dark:text-slate-200">
+                      Assigned Caregivers (
+                      {selectedBooking.assignedCaregivers?.length ?? 0})
+                    </p>
+                    {["CONFIRMED", "CHECKED_IN"].includes(
+                      selectedBooking.status
+                    ) && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => selectActionPanel("reassign")}
+                      >
+                        Assign / Reassign
+                      </Button>
+                    )}
+                  </div>
                   {!selectedBooking.assignedCaregivers?.length ? (
                     <p className="text-slate-500">
                       Covered by scheduled centre ratio shift roster.
@@ -1272,11 +1364,18 @@ export default function AdminBookingsPage() {
                       {selectedBooking.assignedCaregivers.map((cg) => (
                         <div
                           key={cg.assignmentId}
-                          className="flex items-center justify-between gap-2"
+                          className="flex flex-wrap items-center justify-between gap-2"
                         >
-                          <span>
-                            {cg.fullName} ({cg.roleTitle})
-                          </span>
+                          <div>
+                            <span className="font-medium">
+                              {cg.fullName} ({cg.roleTitle})
+                            </span>
+                            <span className="ml-1.5 text-[10px] text-slate-400">
+                              {cg.shiftId
+                                ? `Shift ${cg.shiftId.slice(0, 8)}`
+                                : "Unlinked shift"}
+                            </span>
+                          </div>
                           <StatusPill status={cg.status} />
                         </div>
                       ))}
@@ -1309,6 +1408,81 @@ export default function AdminBookingsPage() {
                 </div>
               </div>
 
+              {/* Phase 3.1: Validated Child Age Eligibility */}
+              {selectedBooking.ageEligibility && (
+                <div
+                  className={`rounded-xl border p-3 ${
+                    selectedBooking.ageEligibility.eligible
+                      ? "border-[#BCE6DF] bg-[#EAF8F5]/40 dark:border-teal-900 dark:bg-teal-950/20"
+                      : "border-rose-200 bg-rose-50/70 dark:border-rose-900 dark:bg-rose-950/30"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-bold text-slate-800 dark:text-slate-100">
+                      Child Age Eligibility Verification
+                    </p>
+                    <StatusPill
+                      status={
+                        selectedBooking.ageEligibility.eligible
+                          ? "VERIFIED"
+                          : "REJECTED"
+                      }
+                    />
+                  </div>
+                  <p className="mt-1 text-slate-600 dark:text-slate-300">
+                    Calculated Age:{" "}
+                    <span className="font-semibold">
+                      {selectedBooking.ageEligibility.calculatedAgeMonthsAtStart ??
+                        "Unknown"}{" "}
+                      mo at start
+                      {selectedBooking.ageEligibility.calculatedAgeMonthsAtEnd !==
+                      selectedBooking.ageEligibility.calculatedAgeMonthsAtStart
+                        ? ` → ${selectedBooking.ageEligibility.calculatedAgeMonthsAtEnd ?? "?"} mo at end`
+                        : ""}
+                    </span>{" "}
+                    · Basis:{" "}
+                    <code>
+                      {selectedBooking.ageEligibility.ageCalculationBasis}
+                    </code>
+                    {selectedBooking.ageEligibility.matchedAgeGroup
+                      ? ` · Band: ${selectedBooking.ageEligibility.matchedAgeGroup}`
+                      : ""}
+                  </p>
+                  {selectedBooking.ageEligibility.reasons.length > 0 && (
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-rose-700 dark:text-rose-300">
+                      {selectedBooking.ageEligibility.reasons.map(
+                        (r, idx) => (
+                          <li key={idx}>{r}</li>
+                        )
+                      )}
+                    </ul>
+                  )}
+                  {selectedBooking.ageEligibility.warnings.length > 0 && (
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-amber-700 dark:text-amber-300">
+                      {selectedBooking.ageEligibility.warnings.map((w, idx) => (
+                        <li key={idx}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {/* Phase 3.1: Authorized Pickup Contacts */}
+              {selectedBooking.childSummary?.id && (
+                <PickupAuthorizationSection
+                  childId={selectedBooking.childSummary.id}
+                  centerId={selectedBooking.center?.id}
+                  parentName={selectedBooking.parent?.name}
+                  items={selectedBooking.authorizedPickups ?? []}
+                  onUpdated={async () => {
+                    const refreshed = await bookingsApi.getById(
+                      selectedBooking.id
+                    );
+                    setSelectedBooking(refreshed);
+                  }}
+                />
+              )}
+
               {/* Action Buttons */}
               <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
                 {selectedBooking.status === "REQUESTED" && (
@@ -1316,7 +1490,7 @@ export default function AdminBookingsPage() {
                     <Button
                       size="xs"
                       className="bg-[#087F78] text-white hover:bg-[#06655F]"
-                      onClick={() => setActionPanel("confirm")}
+                      onClick={() => selectActionPanel("confirm")}
                     >
                       <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
                       Confirm Transactionally
@@ -1324,21 +1498,21 @@ export default function AdminBookingsPage() {
                     <Button
                       size="xs"
                       variant="outline"
-                      onClick={() => setActionPanel("reschedule")}
+                      onClick={() => selectActionPanel("reschedule")}
                     >
                       Reschedule
                     </Button>
                     <Button
                       size="xs"
                       variant="destructive"
-                      onClick={() => setActionPanel("reject")}
+                      onClick={() => selectActionPanel("reject")}
                     >
                       Reject
                     </Button>
                     <Button
                       size="xs"
                       variant="outline"
-                      onClick={() => setActionPanel("cancel")}
+                      onClick={() => selectActionPanel("cancel")}
                     >
                       Cancel
                     </Button>
@@ -1349,7 +1523,7 @@ export default function AdminBookingsPage() {
                     <Button
                       size="xs"
                       className="bg-[#087F78] text-white hover:bg-[#06655F]"
-                      onClick={() => setActionPanel("checkin")}
+                      onClick={() => selectActionPanel("checkin")}
                     >
                       <LogIn className="mr-1 h-3.5 w-3.5" />
                       Check-In Child
@@ -1357,21 +1531,21 @@ export default function AdminBookingsPage() {
                     <Button
                       size="xs"
                       variant="outline"
-                      onClick={() => setActionPanel("reschedule")}
+                      onClick={() => selectActionPanel("reschedule")}
                     >
                       Reschedule Atomically
                     </Button>
                     <Button
                       size="xs"
                       variant="outline"
-                      onClick={() => setActionPanel("noshow")}
+                      onClick={() => selectActionPanel("noshow")}
                     >
                       Mark No-Show
                     </Button>
                     <Button
                       size="xs"
                       variant="destructive"
-                      onClick={() => setActionPanel("cancel")}
+                      onClick={() => selectActionPanel("cancel")}
                     >
                       Cancel Booking
                     </Button>
@@ -1381,7 +1555,7 @@ export default function AdminBookingsPage() {
                   <Button
                     size="xs"
                     className="bg-[#087F78] text-white hover:bg-[#06655F]"
-                    onClick={() => setActionPanel("checkout")}
+                    onClick={() => selectActionPanel("checkout")}
                   >
                     <LogOut className="mr-1 h-3.5 w-3.5" />
                     Authorized Check-Out
@@ -1390,7 +1564,7 @@ export default function AdminBookingsPage() {
                 <Button
                   size="xs"
                   variant="ghost"
-                  onClick={() => setActionPanel("correction")}
+                  onClick={() => selectActionPanel("correction")}
                 >
                   Append Attendance Correction
                 </Button>
@@ -1443,8 +1617,80 @@ export default function AdminBookingsPage() {
                     </div>
                   )}
 
+                  {actionPanel === "reassign" && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <Label>Verified Caregiver UUID</Label>
+                        <Input
+                          required
+                          value={reassignCaregiverId}
+                          onChange={(e) =>
+                            setReassignCaregiverId(e.target.value)
+                          }
+                          placeholder="Eligible centre caregiver UUID"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label>Covering Shift UUID (Optional)</Label>
+                        <Input
+                          value={reassignShiftId}
+                          onChange={(e) => setReassignShiftId(e.target.value)}
+                          placeholder="Auto-resolved from active shift if omitted"
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {(actionPanel === "checkin" || actionPanel === "checkout") && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {actionPanel === "checkout" && (
+                        <div className="space-y-1 sm:col-span-2">
+                          <Label>Select Verified Pickup Person</Label>
+                          <select
+                            value={selectedPickupId}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSelectedPickupId(val);
+                              if (!val) {
+                                setGuardianName(
+                                  selectedBooking.parent?.name ?? ""
+                                );
+                                setGuardianRelationship("Parent");
+                              } else {
+                                const found =
+                                  selectedBooking.authorizedPickups?.find(
+                                    (p) => p.id === val
+                                  );
+                                if (found) {
+                                  setGuardianName(found.pickupPersonName);
+                                  setGuardianRelationship(found.relationship);
+                                }
+                              }
+                            }}
+                            className="h-9 w-full rounded-lg border bg-white px-2.5 text-xs dark:bg-slate-900"
+                          >
+                            <option value="">
+                              Registered Parent (
+                              {selectedBooking.parent?.name ?? "Parent"})
+                            </option>
+                            {(selectedBooking.authorizedPickups ?? []).map(
+                              (p) => (
+                                <option
+                                  key={p.id}
+                                  value={p.id}
+                                  disabled={p.effectiveStatus !== "ACTIVE"}
+                                >
+                                  {p.pickupPersonName} ({p.relationship}) —{" "}
+                                  {p.effectiveStatus}
+                                  {p.effectiveStatus !== "ACTIVE"
+                                    ? " [INELIGIBLE]"
+                                    : ""}
+                                </option>
+                              )
+                            )}
+                          </select>
+                        </div>
+                      )}
                       <div className="space-y-1">
                         <Label>Authorized Guardian Name</Label>
                         <Input
@@ -1488,7 +1734,7 @@ export default function AdminBookingsPage() {
                                 Authorized Pickup List
                               </option>
                               <option value="ADMIN_VERIFIED_OVERRIDE">
-                                Admin Verified Override
+                                Emergency Dual-Admin Override
                               </option>
                             </select>
                           </div>
@@ -1502,6 +1748,68 @@ export default function AdminBookingsPage() {
                             />
                             Identity & Pickup Authorization Verified
                           </label>
+
+                          {pickupMethod === "GUARDIAN_PIN" && (
+                            <div className="space-y-1 sm:col-span-2">
+                              <Label>Guardian Pickup PIN</Label>
+                              <Input
+                                type="password"
+                                required
+                                minLength={4}
+                                maxLength={8}
+                                value={guardianPin}
+                                onChange={(e) => setGuardianPin(e.target.value)}
+                                placeholder="Enter registered 4-8 digit Guardian PIN"
+                              />
+                            </div>
+                          )}
+
+                          {pickupMethod === "ADMIN_VERIFIED_OVERRIDE" && (
+                            <div className="grid grid-cols-1 gap-2 rounded-lg border border-amber-300 bg-amber-50/70 p-3 sm:col-span-2 sm:grid-cols-2 dark:border-amber-900 dark:bg-amber-950/30">
+                              <p className="text-[11px] font-semibold text-amber-800 sm:col-span-2 dark:text-amber-200">
+                                Controlled Emergency Override: Requires{" "}
+                                <code>attendance:override_pickup</code>{" "}
+                                permission, a distinct second approved
+                                administrator UUID, physical ID inspection, and
+                                a detailed justification (min 15 chars).
+                              </p>
+                              <div className="space-y-1">
+                                <Label>Second Approver Admin UUID</Label>
+                                <Input
+                                  required
+                                  value={overrideSecondAdminId}
+                                  onChange={(e) =>
+                                    setOverrideSecondAdminId(e.target.value)
+                                  }
+                                  placeholder="Distinct active admin UUID"
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <Label>Physical ID Inspection Notes</Label>
+                                <Input
+                                  required
+                                  minLength={5}
+                                  value={overrideIdNotes}
+                                  onChange={(e) =>
+                                    setOverrideIdNotes(e.target.value)
+                                  }
+                                  placeholder="ID type, issuing state, verification notes"
+                                />
+                              </div>
+                              <label className="flex items-center gap-2 text-xs font-medium sm:col-span-2">
+                                <input
+                                  type="checkbox"
+                                  required
+                                  checked={overrideIdDocVerified}
+                                  onChange={(e) =>
+                                    setOverrideIdDocVerified(e.target.checked)
+                                  }
+                                />
+                                Confirm physical government photo ID was
+                                inspected in person
+                              </label>
+                            </div>
+                          )}
                         </>
                       )}
                     </div>
@@ -1630,6 +1938,69 @@ export default function AdminBookingsPage() {
                               {new Date(ev.eventTimestamp).toLocaleString()}
                             </div>
                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* Notification Outbox Delivery Status */}
+              {selectedBooking.notifications &&
+                selectedBooking.notifications.length > 0 && (
+                  <div>
+                    <h4 className="mb-2 flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
+                      <Bell className="h-4 w-4 text-[#F2A65A]" />
+                      Notification Outbox & Channel Delivery (
+                      {selectedBooking.notifications.length})
+                    </h4>
+                    <div className="space-y-1.5">
+                      {selectedBooking.notifications.map((ntf) => (
+                        <div
+                          key={ntf.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 px-3 py-2 dark:border-slate-800"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold">
+                                {ntf.eventType.replace(/_/g, " ")}
+                              </span>
+                              <StatusPill status={ntf.status} />
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-slate-500">
+                              In-App: {ntf.inAppStatus} · Email:{" "}
+                              {ntf.emailStatus} · Attempts: {ntf.attempts}/
+                              {ntf.maxAttempts}
+                            </p>
+                            {ntf.lastError && (
+                              <p className="mt-0.5 text-[11px] text-rose-600">
+                                {ntf.lastError}
+                              </p>
+                            )}
+                          </div>
+                          {ntf.status !== "DELIVERED" && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={async () => {
+                                try {
+                                  await bookingsApi.retryNotificationOutboxItem(
+                                    ntf.id,
+                                    { reason: "Manual booking detail retry" }
+                                  );
+                                  const refreshed = await bookingsApi.getById(
+                                    selectedBooking.id
+                                  );
+                                  setSelectedBooking(refreshed);
+                                } catch (err) {
+                                  setActionError(extractApiErrorMessage(err));
+                                }
+                              }}
+                            >
+                              <RotateCcw className="mr-1 h-3 w-3" />
+                              Retry
+                            </Button>
+                          )}
                         </div>
                       ))}
                     </div>

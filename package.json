@@ -14,6 +14,12 @@
     "test:booking": "jiti tests/booking-engine.test.ts",
     "test:scheduling": "jiti tests/caregiver-scheduling.test.ts",
     "test:attendance": "jiti tests/attendance.test.ts",
+    "test:eligibility": "jiti tests/child-eligibility.test.ts",
+    "test:pickup": "jiti tests/authorized-pickup.test.ts",
+    "test:idempotency": "jiti tests/booking-idempotency.test.ts",
+    "test:notifications": "jiti tests/notification-outbox.test.ts",
+    "test:exceptions": "jiti tests/capacity-exceptions.test.ts",
+    "test:reconciliation": "jiti tests/booking-reconciliation.test.ts",
     "test:concurrency": "jiti tests/capacity-concurrency.test.ts"
   },
   "dependencies": {

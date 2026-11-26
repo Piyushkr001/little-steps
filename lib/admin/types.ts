@@ -20,6 +20,7 @@ export type AdminPermission =
   | "bookings:manage"
   | "attendance:read"
   | "attendance:manage"
+  | "attendance:override_pickup"
   | "incidents:read"
   | "incidents:manage"
   | "reports:read"
@@ -65,6 +66,24 @@ export type AttendanceEventType =
   | "LATE_PICKUP"
   | "NO_SHOW"
   | "ATTENDANCE_CORRECTION";
+
+export type StaffingAssignmentMode =
+  | "NAMED_SHIFT_REQUIRED"
+  | "ROSTER_RATIO_WITH_OPTIONAL_NAMED";
+
+export type PickupAuthorizationStatus =
+  | "PENDING_GUARDIAN"
+  | "ACTIVE"
+  | "REVOKED"
+  | "EXPIRED";
+
+export type NotificationOutboxStatus =
+  | "PENDING"
+  | "PROCESSING"
+  | "DELIVERED"
+  | "RETRY_SCHEDULED"
+  | "FAILED"
+  | "PERMANENTLY_FAILED";
 
 export type VerificationStatus =
   | "NOT_SUBMITTED"

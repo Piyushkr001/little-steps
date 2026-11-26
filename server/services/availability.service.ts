@@ -13,10 +13,13 @@ import { AdminAuthError } from "./admin-auth.service";
 import { calculateBookingQuote } from "./booking-pricing.service";
 import {
   evaluateIntervalCapacity,
-  expireStaleBookingHolds,
   getCenterCapacityUtilization,
 } from "./capacity.service";
 import { evaluateCaregiverCoverageForInterval } from "./caregiver-scheduling.service";
+import {
+  type ChildAgeEligibilityEvaluation,
+  evaluateChildAgeEligibility,
+} from "./child-eligibility.service";
 import {
   addCalendarDays,
   decomposeIntervalAcrossLocalDays,
@@ -35,6 +38,7 @@ export interface AvailabilityEvaluationInput {
   endTime: Date;
   careType: CareType;
   ageGroup: string;
+  childId?: string;
   childrenCount?: number;
   requiredCertifications?: string[];
   requestedCaregiverIds?: string[];
@@ -86,6 +90,15 @@ export interface AvailabilityEvaluationResult {
     }>;
   };
   quotePreview: BookingPricingSnapshot | null;
+  childAgeEligibility?: {
+    eligible: boolean;
+    reliableForConfirmation: boolean;
+    calculatedAgeMonthsAtStart: number;
+    calculatedAgeMonthsAtEnd: number;
+    matchedAgeGroup: string | null;
+    crossedAgeGroupThreshold: boolean;
+    warnings: string[];
+  } | null;
   unavailabilityReasons: string[];
   configurationWarnings: string[];
   transactionalRevalidationRequired: true;
@@ -123,9 +136,7 @@ export async function checkCenterAvailability(
     (input.endTime.getTime() - input.startTime.getTime()) / 60_000
   );
 
-  // Clean up any expired DB holds for this centre before calculating capacity
-  await expireStaleBookingHolds(input.centerId, executor, now);
-
+  // Strictly read-only availability query (expired HELD allocations are excluded via `now` without DB writes)
   const [centerRows, availRules, exceptions, policyRows] = await Promise.all([
     executor
       .select()
@@ -205,16 +216,37 @@ export async function checkCenterAvailability(
     );
   }
 
-  // 4. Child age-group eligibility against centre's declared ageGroupsSupported
+  // 4. Child-specific age eligibility (when childId provided) & centre age-group support
+  let effectiveAgeGroup = input.ageGroup.trim();
+  let childAgeEval: ChildAgeEligibilityEvaluation | null = null;
+  if (input.childId) {
+    childAgeEval = await evaluateChildAgeEligibility(
+      {
+        childId: input.childId,
+        centerId: center.id,
+        bookingStartTime: input.startTime,
+        bookingEndTime: input.endTime,
+        requestedAgeGroup: input.ageGroup,
+        requireReliableForConfirmation: false,
+      },
+      executor
+    );
+    if (!childAgeEval.eligible) {
+      unavailabilityReasons.push(...childAgeEval.reasons);
+    } else if (childAgeEval.matchedAgeGroup) {
+      effectiveAgeGroup = childAgeEval.matchedAgeGroup;
+    }
+  }
+
   const supportedAgeGroupsLower = (center.ageGroupsSupported ?? []).map((g) =>
     g.trim().toLowerCase()
   );
   if (
     supportedAgeGroupsLower.length > 0 &&
-    !supportedAgeGroupsLower.includes(input.ageGroup.trim().toLowerCase())
+    !supportedAgeGroupsLower.includes(effectiveAgeGroup.toLowerCase())
   ) {
     unavailabilityReasons.push(
-      `Age group "${input.ageGroup}" is not supported by ${center.name}.`
+      `Age group "${effectiveAgeGroup}" is not supported by ${center.name}.`
     );
   }
 
@@ -524,11 +556,11 @@ export async function checkCenterAvailability(
     }
   }
 
-  // 10. Centre-wide & age-group-specific capacity assessment
+  // 10. Centre-wide & age-group-specific capacity assessment across exact event subintervals
   const capacity = await evaluateIntervalCapacity(
     {
       centerId: center.id,
-      ageGroup: input.ageGroup,
+      ageGroup: effectiveAgeGroup,
       startTime: input.startTime,
       endTime: input.endTime,
       requestedUnits: childrenCount,
@@ -539,19 +571,21 @@ export async function checkCenterAvailability(
   );
   unavailabilityReasons.push(...capacity.blockingReasons);
 
-  // 11. Caregiver shift coverage & ratio enforcement
+  // 11. Caregiver shift coverage & ratio enforcement across subintervals
   const staffing = await evaluateCaregiverCoverageForInterval(
     {
       centerId: center.id,
-      ageGroup: input.ageGroup,
+      ageGroup: effectiveAgeGroup,
       startTime: input.startTime,
       endTime: input.endTime,
       existingAgeGroupPeakChildren: capacity.ageGroupPeakAllocated,
+      overlappingAllocations: capacity.overlappingAllocations,
       requestedChildrenCount: childrenCount,
       ratio: capacity.ratio,
       requiredCertifications: input.requiredCertifications,
       requestedCaregiverIds: input.requestedCaregiverIds,
       excludeBookingId: input.excludeBookingId,
+      now,
     },
     executor
   );
@@ -602,7 +636,7 @@ export async function checkCenterAvailability(
       durationMinutes,
     },
     careType: input.careType,
-    ageGroup: input.ageGroup,
+    ageGroup: effectiveAgeGroup,
     childrenCount,
     available: dedupedReasons.length === 0 && remainingEligibleCapacity >= childrenCount,
     remainingEligibleCapacity,
@@ -635,6 +669,17 @@ export async function checkCenterAvailability(
       })),
     },
     quotePreview,
+    childAgeEligibility: childAgeEval
+      ? {
+          eligible: childAgeEval.eligible,
+          reliableForConfirmation: childAgeEval.reliableForConfirmation,
+          calculatedAgeMonthsAtStart: childAgeEval.calculatedAgeMonthsAtStart,
+          calculatedAgeMonthsAtEnd: childAgeEval.calculatedAgeMonthsAtEnd,
+          matchedAgeGroup: childAgeEval.matchedAgeGroup,
+          crossedAgeGroupThreshold: childAgeEval.crossedAgeGroupThreshold,
+          warnings: childAgeEval.warnings,
+        }
+      : null,
     unavailabilityReasons: dedupedReasons,
     configurationWarnings: dedupedWarnings,
     transactionalRevalidationRequired: true,

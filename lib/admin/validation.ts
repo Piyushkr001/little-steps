@@ -353,6 +353,7 @@ export const availabilityQuerySchema = z
     endTime: z.string().datetime("Valid ISO endTime is required"),
     careType: careTypeSchema,
     ageGroup: z.string().trim().min(2).max(60),
+    childId: z.string().uuid().optional(),
     childrenCount: z.coerce.number().int().min(1).max(20).optional().default(1),
     requiredCertifications: z.array(z.string().trim().min(1).max(80)).optional(),
   })
@@ -394,6 +395,7 @@ export const rejectBookingSchema = z
       .trim()
       .min(5, "A detailed rejection reason is required")
       .max(500),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
   })
   .strict();
 
@@ -405,6 +407,7 @@ export const cancelBookingSchema = z
       .min(5, "A cancellation reason is required")
       .max(500),
     bypassCutoff: z.boolean().optional(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
   })
   .strict();
 
@@ -420,6 +423,7 @@ export const rescheduleBookingSchema = z
       .max(500),
     caregiverIds: z.array(z.string().uuid()).max(5).optional(),
     bypassCutoff: z.boolean().optional(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
   })
   .strict();
 
@@ -588,6 +592,9 @@ export const upsertBookingPolicySchema = z
     cancellationCutoffMinutes: z.number().int().min(0).max(43200).optional().default(120),
     modificationCutoffMinutes: z.number().int().min(0).max(43200).optional().default(120),
     holdDurationMinutes: z.number().int().min(1).max(120).optional().default(15),
+    staffingAssignmentMode: z
+      .enum(["NAMED_SHIFT_REQUIRED", "ROSTER_RATIO_WITH_OPTIONAL_NAMED"])
+      .optional(),
     overnightSafetyPolicyVerified: z.boolean().optional().default(false),
     cancellationPolicyText: z.string().trim().max(2000).optional().nullable(),
     reason: z.string().trim().min(5).max(500),
@@ -606,6 +613,23 @@ export const checkInChildSchema = z
   })
   .strict();
 
+export const emergencyPickupOverrideSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(15, "Emergency override reason must be at least 15 characters")
+      .max(1000),
+    secondApproverAdminId: z.string().uuid("Valid secondApproverAdminId is required"),
+    identityDocumentVerified: z.boolean(),
+    identityVerificationNotes: z
+      .string()
+      .trim()
+      .min(5, "Identity verification notes are required")
+      .max(1000),
+  })
+  .strict();
+
 export const checkOutChildSchema = z
   .object({
     centerId: z.string().uuid().optional(),
@@ -620,6 +644,9 @@ export const checkOutChildSchema = z
       "ADMIN_VERIFIED_OVERRIDE",
     ]),
     pickupVerified: z.boolean(),
+    authorizedPickupId: z.string().uuid().optional().nullable(),
+    guardianPin: z.string().trim().min(4).max(16).optional(),
+    emergencyOverride: emergencyPickupOverrideSchema.optional(),
     notes: z.string().trim().max(1000).optional(),
     idempotencyKey: z.string().trim().min(4).max(128).optional(),
   })
@@ -643,5 +670,117 @@ export const attendanceCorrectionSchema = z
       .max(1000),
     authorizedGuardianName: z.string().trim().max(255).optional(),
     notes: z.string().trim().max(1000).optional(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+  })
+  .strict();
+
+// ==========================================
+// Phase 3.1: Child Age Eligibility, Pickup Authorization, Outbox & Reconciliation Schemas
+// ==========================================
+
+export const updateChildAgeVerificationSchema = z
+  .object({
+    dateOfBirth: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "dateOfBirth must use YYYY-MM-DD format")
+      .optional()
+      .nullable(),
+    ageMonths: z.number().int().min(0).max(240).optional(),
+    ageGroup: z.string().trim().min(2).max(60).optional(),
+    verificationSource: z
+      .enum(["DOCUMENT_VERIFIED", "ADMIN_VERIFIED", "GUARDIAN_ATTESTED"])
+      .optional(),
+    ageVerificationSource: z
+      .enum([
+        "DOCUMENT_VERIFIED",
+        "ADMIN_VERIFIED",
+        "GUARDIAN_ATTESTED",
+        "PARENT_DECLARED",
+      ])
+      .optional(),
+    reason: z
+      .string()
+      .trim()
+      .min(5, "A verification audit reason of at least 5 characters is required")
+      .max(500),
+  })
+  .strict();
+
+export const createAuthorizedPickupSchema = z
+  .object({
+    centerId: z.string().uuid().optional().nullable(),
+    pickupPersonName: z.string().trim().min(2).max(255).optional(),
+    fullName: z.string().trim().min(2).max(255).optional(),
+    relationship: z.string().trim().min(2).max(100),
+    contactPhone: z.string().trim().min(7).max(40).optional().nullable(),
+    phone: z.string().trim().min(7).max(40).optional().nullable(),
+    verificationMethod: z
+      .enum(["GOVERNMENT_ID", "GUARDIAN_PIN", "AUTHORIZED_PICKUP_LIST"])
+      .optional(),
+    guardianPin: z
+      .string()
+      .trim()
+      .regex(/^\d{4,8}$/, "Guardian PIN must be 4 to 8 digits")
+      .optional()
+      .nullable(),
+    effectiveFrom: z.string().datetime().optional(),
+    expiresAt: z.string().datetime().optional().nullable(),
+  })
+  .strict()
+  .refine((v) => Boolean(v.pickupPersonName || v.fullName), {
+    message: "pickupPersonName is required",
+    path: ["pickupPersonName"],
+  });
+
+export const confirmGuardianPickupSchema = z
+  .object({
+    guardianVerificationCode: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, "Guardian verification code must be 6 digits"),
+  })
+  .strict();
+
+export const revokeAuthorizedPickupSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(5, "Revocation reason of at least 5 characters is required")
+      .max(500),
+  })
+  .strict();
+
+export const processOutboxBatchSchema = z
+  .object({
+    batchSize: z.number().int().min(1).max(100).optional(),
+    workerId: z.string().trim().min(3).max(120).optional(),
+  })
+  .strict();
+
+export const retryOutboxItemSchema = z
+  .object({
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
+export const cleanupExpiredHoldsSchema = z
+  .object({
+    centerId: z.string().uuid().optional(),
+    batchSize: z.number().int().min(1).max(1000).optional(),
+    batchLimit: z.number().int().min(1).max(1000).optional(),
+    dryRun: z.boolean().optional(),
+  })
+  .strict();
+
+export const executeBookingReconciliationSchema = z
+  .object({
+    dryRun: z.boolean().optional().default(true),
+    confirmOperatorAuthorization: z.boolean().optional().default(false),
+    reason: z
+      .string()
+      .trim()
+      .min(5, "Operator reconciliation reason is required")
+      .max(500),
   })
   .strict();

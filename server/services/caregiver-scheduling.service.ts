@@ -20,6 +20,7 @@ import {
 } from "./booking-notifications.service";
 import {
   acquireCenterCapacityLocks,
+  type AllocationIntervalLike,
   type ParsedCaregiverRatio,
 } from "./capacity.service";
 import { intervalsOverlap } from "./timezone.utils";
@@ -197,8 +198,9 @@ export interface IntervalCaregiverCoverageResult {
 }
 
 /**
- * Evaluates verified caregiver shift coverage, supervision capacity, and configured
- * age-group caregiver ratio compliance across the entire requested interval.
+ * Evaluates verified caregiver shift coverage, supervision capacity, break gaps,
+ * and configured age-group caregiver ratio compliance across every elementary subinterval
+ * of `[startTime, endTime)`.
  */
 export async function evaluateCaregiverCoverageForInterval(
   params: {
@@ -207,15 +209,18 @@ export async function evaluateCaregiverCoverageForInterval(
     startTime: Date;
     endTime: Date;
     existingAgeGroupPeakChildren: number;
+    overlappingAllocations?: readonly AllocationIntervalLike[];
     requestedChildrenCount: number;
     ratio: ParsedCaregiverRatio | null;
     requiredCertifications?: string[];
     requestedCaregiverIds?: string[];
     excludeBookingId?: string;
+    now?: Date;
   },
   executor: DbClientOrTx = db
 ): Promise<IntervalCaregiverCoverageResult> {
   const blockingReasons: string[] = [];
+  const nowMs = (params.now ?? new Date()).getTime();
 
   if (!params.ratio) {
     return {
@@ -268,32 +273,86 @@ export async function evaluateCaregiverCoverageForInterval(
   }
 
   const normalizedAgeGroup = params.ageGroup.trim().toLowerCase();
-  const eligibleCaregiverSlotMap = new Map<string, number>();
+  const qStartMs = params.startTime.getTime();
+  const qEndMs = params.endTime.getTime();
 
-  for (const shift of shifts) {
+  // Filter shifts to only eligible caregivers & matching age group
+  const qualifiedShifts = shifts.filter((shift) => {
     const cg = caregiverMap.get(shift.caregiverId);
-    if (!cg) continue;
-
+    if (!cg) return false;
     const eligibility = evaluateCaregiverEligibility(
       cg,
       params.centerId,
       params.endTime,
       params.requiredCertifications
     );
-    if (!eligibility.eligible) continue;
-
-    const supportsAgeGroup = (shift.supportedAgeGroups ?? []).some(
+    if (!eligibility.eligible) return false;
+    return (shift.supportedAgeGroups ?? []).some(
       (ag) => ag.trim().toLowerCase() === normalizedAgeGroup
     );
-    if (!supportsAgeGroup) continue;
+  });
 
+  // Collect event boundaries across [startTime, endTime)
+  const bounds = new Set<number>([qStartMs, qEndMs]);
+  for (const s of qualifiedShifts) {
+    const sStart = Math.max(qStartMs, s.shiftStart.getTime());
+    const sEnd = Math.min(qEndMs, s.shiftEnd.getTime());
+    if (sEnd > sStart) {
+      bounds.add(sStart);
+      bounds.add(sEnd);
+    }
+    for (const br of s.breaks ?? []) {
+      const bStart = Math.max(qStartMs, new Date(br.start).getTime());
+      const bEnd = Math.min(qEndMs, new Date(br.end).getTime());
+      if (bEnd > bStart) {
+        bounds.add(bStart);
+        bounds.add(bEnd);
+      }
+    }
+  }
+  for (const a of activeAssignments) {
+    if (params.excludeBookingId && a.bookingId === params.excludeBookingId) {
+      continue;
+    }
+    const aStart = Math.max(qStartMs, a.assignedStart.getTime());
+    const aEnd = Math.min(qEndMs, a.assignedEnd.getTime());
+    if (aEnd > aStart) {
+      bounds.add(aStart);
+      bounds.add(aEnd);
+    }
+  }
+  if (params.overlappingAllocations) {
+    for (const al of params.overlappingAllocations) {
+      if (params.excludeBookingId && al.bookingId === params.excludeBookingId) {
+        continue;
+      }
+      if (
+        al.status === "HELD" &&
+        (!al.holdExpiresAt || al.holdExpiresAt.getTime() <= nowMs)
+      ) {
+        continue;
+      }
+      if (al.ageGroup.trim().toLowerCase() !== normalizedAgeGroup) continue;
+      const alStart = Math.max(qStartMs, al.allocationStart.getTime());
+      const alEnd = Math.min(qEndMs, al.allocationEnd.getTime());
+      if (alEnd > alStart) {
+        bounds.add(alStart);
+        bounds.add(alEnd);
+      }
+    }
+  }
+
+  const sortedBounds = Array.from(bounds).sort((a, b) => a - b);
+
+  // Also compute full-interval uninterrupted shift capacity per caregiver (needed for named single-shift assignments)
+  const fullIntervalCaregiverSlotMap = new Map<string, number>();
+  for (const shift of qualifiedShifts) {
     if (
       !shiftCoversIntervalWithoutBreakGap(shift, params.startTime, params.endTime)
     ) {
       continue;
     }
-
-    const cgAssignments = assignmentsByCaregiver.get(cg.id) ?? [];
+    const cgAssignments = assignmentsByCaregiver.get(shift.caregiverId) ?? [];
     const peakAssigned = computePeakCaregiverAssignments(
       cgAssignments,
       params.startTime,
@@ -305,47 +364,154 @@ export async function evaluateCaregiverCoverageForInterval(
       params.ratio.childrenPerStaff
     );
     const remainingSlots = Math.max(0, maxSupervision - peakAssigned);
-
-    const prev = eligibleCaregiverSlotMap.get(cg.id) ?? 0;
-    eligibleCaregiverSlotMap.set(cg.id, Math.max(prev, remainingSlots));
+    const prev = fullIntervalCaregiverSlotMap.get(shift.caregiverId) ?? 0;
+    fullIntervalCaregiverSlotMap.set(
+      shift.caregiverId,
+      Math.max(prev, remainingSlots)
+    );
   }
 
-  const eligibleCaregiversOnDuty = eligibleCaregiverSlotMap.size;
-  const totalDemandChildren =
-    params.existingAgeGroupPeakChildren + params.requestedChildrenCount;
-  const requiredCaregiversForDemand = Math.ceil(
-    (totalDemandChildren * params.ratio.staffCount) /
-      params.ratio.childrenPerStaff
-  );
+  let minEligibleCaregiversOnDuty = Number.POSITIVE_INFINITY;
+  let maxRequiredCaregiversForDemand = 1;
+  let minRemainingSupervisionSlots = Number.POSITIVE_INFINITY;
+  let subintervalShortageMsg: string | null = null;
 
-  let remainingSupervisionSlots = 0;
+  for (let i = 0; i < sortedBounds.length - 1; i++) {
+    const segStartMs = sortedBounds[i]!;
+    const segEndMs = sortedBounds[i + 1]!;
+    if (segEndMs <= segStartMs) continue;
+    const segStart = new Date(segStartMs);
+    const segEnd = new Date(segEndMs);
+
+    // Demand in this subinterval
+    let existingInSeg = params.existingAgeGroupPeakChildren;
+    if (params.overlappingAllocations) {
+      existingInSeg = 0;
+      for (const al of params.overlappingAllocations) {
+        if (
+          params.excludeBookingId &&
+          al.bookingId === params.excludeBookingId
+        ) {
+          continue;
+        }
+        if (
+          al.status !== "CONFIRMED" &&
+          al.status !== "CHECKED_IN" &&
+          al.status !== "HELD"
+        ) {
+          continue;
+        }
+        if (
+          al.status === "HELD" &&
+          (!al.holdExpiresAt || al.holdExpiresAt.getTime() <= nowMs)
+        ) {
+          continue;
+        }
+        if (al.ageGroup.trim().toLowerCase() !== normalizedAgeGroup) continue;
+        if (
+          al.allocationStart.getTime() <= segStartMs &&
+          al.allocationEnd.getTime() >= segEndMs
+        ) {
+          existingInSeg += al.capacityUnits;
+        }
+      }
+    }
+
+    const totalDemandInSeg = existingInSeg + params.requestedChildrenCount;
+    const requiredInSeg = Math.ceil(
+      (totalDemandInSeg * params.ratio.staffCount) /
+        params.ratio.childrenPerStaff
+    );
+
+    const segCaregiverSlots = new Map<string, number>();
+    for (const shift of qualifiedShifts) {
+      if (!shiftCoversIntervalWithoutBreakGap(shift, segStart, segEnd)) {
+        continue;
+      }
+      const cgAssignments = assignmentsByCaregiver.get(shift.caregiverId) ?? [];
+      const peakAssignedInSeg = computePeakCaregiverAssignments(
+        cgAssignments,
+        segStart,
+        segEnd,
+        params.excludeBookingId
+      );
+      const maxSupervision = Math.min(
+        shift.maxConcurrentChildren,
+        params.ratio.childrenPerStaff
+      );
+      const rem = Math.max(0, maxSupervision - peakAssignedInSeg);
+      const prev = segCaregiverSlots.get(shift.caregiverId) ?? 0;
+      segCaregiverSlots.set(shift.caregiverId, Math.max(prev, rem));
+    }
+
+    const onDutyInSeg = segCaregiverSlots.size;
+    // Aggregate remaining supervision capacity across eligible caregivers in this subinterval:
+    // Also subtract unnamed allocated children (`existingInSeg` minus already-named assignments in this subinterval)
+    let namedAssignedInSeg = 0;
+    for (const a of activeAssignments) {
+      if (params.excludeBookingId && a.bookingId === params.excludeBookingId) {
+        continue;
+      }
+      if (a.ageGroup.trim().toLowerCase() !== normalizedAgeGroup) continue;
+      if (
+        a.assignedStart.getTime() <= segStartMs &&
+        a.assignedEnd.getTime() >= segEndMs
+      ) {
+        namedAssignedInSeg += 1;
+      }
+    }
+    const unnamedExistingDemand = Math.max(0, existingInSeg - namedAssignedInSeg);
+
+    let rawSlotsSum = 0;
+    for (const slots of segCaregiverSlots.values()) {
+      rawSlotsSum += slots;
+    }
+    const netRemainingInSeg = Math.max(0, rawSlotsSum - unnamedExistingDemand);
+
+    if (onDutyInSeg < minEligibleCaregiversOnDuty) {
+      minEligibleCaregiversOnDuty = onDutyInSeg;
+    }
+    if (requiredInSeg > maxRequiredCaregiversForDemand) {
+      maxRequiredCaregiversForDemand = requiredInSeg;
+    }
+    if (netRemainingInSeg < minRemainingSupervisionSlots) {
+      minRemainingSupervisionSlots = netRemainingInSeg;
+    }
+
+    if (!subintervalShortageMsg) {
+      if (onDutyInSeg === 0) {
+        subintervalShortageMsg = `No verified, active caregiver is scheduled without break gaps for age group "${params.ageGroup}" during ${segStart.toISOString()}–${segEnd.toISOString()}.`;
+      } else if (onDutyInSeg < requiredInSeg) {
+        subintervalShortageMsg = `Insufficient verified caregiver coverage for ratio ${params.ratio.formatted}: ${onDutyInSeg} eligible caregiver(s) on duty, ${requiredInSeg} required for ${totalDemandInSeg} child(ren).`;
+      } else if (netRemainingInSeg < params.requestedChildrenCount) {
+        subintervalShortageMsg = `Scheduled caregivers do not have sufficient remaining supervision capacity (${netRemainingInSeg} remaining, ${params.requestedChildrenCount} requested).`;
+      }
+    }
+  }
+
+  const eligibleCaregiversOnDuty = Number.isFinite(minEligibleCaregiversOnDuty)
+    ? minEligibleCaregiversOnDuty
+    : 0;
+  const remainingSupervisionSlots = Number.isFinite(
+    minRemainingSupervisionSlots
+  )
+    ? minRemainingSupervisionSlots
+    : 0;
+
+  if (subintervalShortageMsg) {
+    blockingReasons.push(subintervalShortageMsg);
+  }
+
   const availableCaregiverIds: string[] = [];
-  for (const [cgId, slots] of eligibleCaregiverSlotMap.entries()) {
-    remainingSupervisionSlots += slots;
+  for (const [cgId, slots] of fullIntervalCaregiverSlotMap.entries()) {
     if (slots >= 1) {
       availableCaregiverIds.push(cgId);
     }
   }
 
-  if (eligibleCaregiversOnDuty === 0) {
-    blockingReasons.push(
-      `No verified, active caregiver is scheduled without break gaps for age group "${params.ageGroup}" across the entire requested interval.`
-    );
-  } else if (eligibleCaregiversOnDuty < requiredCaregiversForDemand) {
-    blockingReasons.push(
-      `Insufficient verified caregiver coverage for ratio ${params.ratio.formatted}: ${eligibleCaregiversOnDuty} eligible caregiver(s) on duty, ${requiredCaregiversForDemand} required for ${totalDemandChildren} child(ren).`
-    );
-  }
-
-  if (remainingSupervisionSlots < params.requestedChildrenCount) {
-    blockingReasons.push(
-      `Scheduled caregivers do not have sufficient remaining supervision capacity (${remainingSupervisionSlots} remaining, ${params.requestedChildrenCount} requested).`
-    );
-  }
-
-  // If specific caregiverIds were explicitly requested, verify each one
+  // If specific named caregiverIds were explicitly requested, verify each one strictly
   if (params.requestedCaregiverIds && params.requestedCaregiverIds.length > 0) {
-    for (const reqCgId of params.requestedCaregiverIds) {
+    for (const reqCgId of Array.from(new Set(params.requestedCaregiverIds))) {
       const cg = caregiverMap.get(reqCgId);
       if (!cg) {
         blockingReasons.push(
@@ -363,7 +529,7 @@ export async function evaluateCaregiverCoverageForInterval(
         blockingReasons.push(...elig.reasons);
         continue;
       }
-      const remaining = eligibleCaregiverSlotMap.get(reqCgId);
+      const remaining = fullIntervalCaregiverSlotMap.get(reqCgId);
       if (remaining === undefined) {
         blockingReasons.push(
           `Caregiver ${cg.fullName} does not have an active uninterrupted shift supporting "${params.ageGroup}" for the requested interval.`
@@ -379,16 +545,17 @@ export async function evaluateCaregiverCoverageForInterval(
   return {
     sufficient: blockingReasons.length === 0,
     eligibleCaregiversOnDuty,
-    requiredCaregiversForDemand,
+    requiredCaregiversForDemand: maxRequiredCaregiversForDemand,
     remainingSupervisionSlots,
     availableCaregiverIds,
     blockingReasons,
   };
 }
 
-// ==========================================
-// Shift Management CRUD
-// ==========================================
+export {
+  computePeakCaregiverAssignments,
+  shiftCoversIntervalWithoutBreakGap,
+};
 
 export async function listCaregiverShifts(params: {
   caregiverId: string;
@@ -573,19 +740,38 @@ async function flagAffectedBookingsForShiftChange(
     now: Date;
   }
 ): Promise<{ affectedBookingIds: string[]; outboxIds: string[] }> {
-  const assignments = await tx
-    .select()
-    .from(caregiverAssignments)
-    .where(
-      and(
-        eq(caregiverAssignments.caregiverId, params.caregiverId),
-        eq(caregiverAssignments.centerId, params.centerId),
-        inArray(caregiverAssignments.status, [...ACTIVE_ASSIGNMENT_STATUSES]),
-        lt(caregiverAssignments.assignedStart, params.oldEnd),
-        gt(caregiverAssignments.assignedEnd, params.oldStart)
-      )
-    );
+  const [ assignments, centerCaregivers, candidateShifts ] = await Promise.all([
+    tx
+      .select()
+      .from(caregiverAssignments)
+      .where(
+        and(
+          eq(caregiverAssignments.caregiverId, params.caregiverId),
+          eq(caregiverAssignments.centerId, params.centerId),
+          inArray(caregiverAssignments.status, [...ACTIVE_ASSIGNMENT_STATUSES]),
+          lt(caregiverAssignments.assignedStart, params.oldEnd),
+          gt(caregiverAssignments.assignedEnd, params.oldStart)
+        )
+      ),
+    tx
+      .select()
+      .from(caregivers)
+      .where(eq(caregivers.centerId, params.centerId)),
+    tx
+      .select()
+      .from(caregiverShifts)
+      .where(
+        and(
+          eq(caregiverShifts.centerId, params.centerId),
+          ne(caregiverShifts.caregiverId, params.caregiverId),
+          inArray(caregiverShifts.status, [...ACTIVE_SHIFT_STATUSES]),
+          lt(caregiverShifts.shiftStart, params.oldEnd),
+          gt(caregiverShifts.shiftEnd, params.oldStart)
+        )
+      ),
+  ]);
 
+  const cgById = new Map(centerCaregivers.map((c) => [c.id, c]));
   const affectedBookingIds: string[] = [];
   const outboxIds: string[] = [];
 
@@ -623,12 +809,52 @@ async function flagAffectedBookingsForShiftChange(
 
     if (bk && (bk.status === "CONFIRMED" || bk.status === "CHECKED_IN")) {
       affectedBookingIds.push(bk.id);
+
+      // Compute verified replacement caregiver suggestions at the same centre
+      const suggestedReplacements: Array<{
+        caregiverId: string;
+        fullName: string;
+        shiftId: string;
+      }> = [];
+      for (const cs of candidateShifts) {
+        const candCg = cgById.get(cs.caregiverId);
+        if (!candCg) continue;
+        const elig = evaluateCaregiverEligibility(
+          candCg,
+          params.centerId,
+          assign.assignedEnd
+        );
+        if (!elig.eligible) continue;
+        const supportsGroup = (cs.supportedAgeGroups ?? []).some(
+          (g) => g.trim().toLowerCase() === assign.ageGroup.trim().toLowerCase()
+        );
+        if (
+          supportsGroup &&
+          shiftCoversIntervalWithoutBreakGap(
+            cs,
+            assign.assignedStart,
+            assign.assignedEnd
+          )
+        ) {
+          suggestedReplacements.push({
+            caregiverId: candCg.id,
+            fullName: candCg.fullName,
+            shiftId: cs.id,
+          });
+        }
+      }
+
+      const suggestionNote =
+        suggestedReplacements.length > 0
+          ? ` Suggested verified replacement(s): ${suggestedReplacements.map((s) => s.fullName).join(", ")}.`
+          : " No uninterrupted replacement shift currently scheduled; schedule a verified caregiver.";
+
       await tx
         .update(bookings)
         .set({
           hasConflict: true,
           staffingFlagged: true,
-          staffingFlagReason: `Assigned caregiver unavailable (${params.newStatus}): ${params.reason}. Reassignment required.`,
+          staffingFlagReason: `Assigned caregiver unavailable (${params.newStatus}): ${params.reason}. Reassignment required.${suggestionNote}`,
           updatedAt: params.now,
         })
         .where(eq(bookings.id, bk.id));
@@ -639,10 +865,11 @@ async function flagAffectedBookingsForShiftChange(
           audienceRole: "ADMIN",
           eventType: "SCHEDULE_CHANGE_AFFECTED",
           title: `Caregiver Reassignment Required (${bk.bookingReference})`,
-          message: `A caregiver shift change (${params.newStatus}) affected booking ${bk.bookingReference}. The reservation remains confirmed and requires caregiver reassignment.`,
+          message: `A caregiver shift change (${params.newStatus}) affected booking ${bk.bookingReference}. The reservation remains ${bk.status} and requires caregiver reassignment.${suggestionNote}`,
           metadata: {
             shiftId: params.shiftId,
             caregiverId: params.caregiverId,
+            suggestedReplacements,
           },
         },
         tx

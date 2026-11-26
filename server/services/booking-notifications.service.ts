@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
-import nodemailer from "nodemailer";
+import { eq } from "drizzle-orm";
 import { db, type DbClientOrTx } from "../../config/db";
-import { bookingNotificationOutbox, notifications } from "../../config/schema";
-import { resolveSmtpTransportConfig } from "../mail/nodemailer";
+import { bookingNotificationOutbox } from "../../config/schema";
+import {
+  type BookingEmailTestInterceptor,
+  processNotificationOutboxBatch,
+  setOutboxEmailInterceptorForTests,
+} from "./notification-outbox.worker";
 
 export type BookingNotificationEventType =
   | "BOOKING_REQUESTED"
@@ -32,6 +35,8 @@ export interface EnqueueBookingNotificationInput {
  * Enqueues a booking lifecycle notification inside the caller's PostgreSQL transaction
  * (`tx`). If the booking transaction rolls back, the outbox record is never committed
  * and no phantom notification is ever delivered.
+ *
+ * Duplicate event enqueue protection: deduplicates by `idempotency_key` (`UNIQUE` index).
  */
 export async function enqueueBookingNotification(
   input: EnqueueBookingNotificationInput,
@@ -42,7 +47,7 @@ export async function enqueueBookingNotification(
     `${input.eventType}:${input.bookingId}:${crypto.randomUUID()}`;
 
   const existing = await executor
-    .select()
+    .select({ id: bookingNotificationOutbox.id })
     .from(bookingNotificationOutbox)
     .where(eq(bookingNotificationOutbox.idempotencyKey, idempotencyKey))
     .limit(1);
@@ -52,103 +57,65 @@ export async function enqueueBookingNotification(
   }
 
   const now = new Date();
-  const [inserted] = await executor
-    .insert(bookingNotificationOutbox)
-    .values({
-      bookingId: input.bookingId,
-      recipientUserId: input.recipientUserId ?? null,
-      recipientEmail: input.recipientEmail ?? null,
-      eventType: input.eventType,
-      channel: "IN_APP_AND_EMAIL",
-      payload: {
-        title: input.title,
-        message: input.message,
-        audienceRole: input.audienceRole ?? "ADMIN",
-        ...(input.metadata ?? {}),
-      },
-      status: "PENDING",
-      attempts: 0,
-      idempotencyKey,
-      createdAt: now,
-      updatedAt: now,
-    })
-    .returning({ id: bookingNotificationOutbox.id });
+  try {
+    const [inserted] = await executor
+      .insert(bookingNotificationOutbox)
+      .values({
+        bookingId: input.bookingId,
+        recipientUserId: input.recipientUserId ?? null,
+        recipientEmail: input.recipientEmail ?? null,
+        eventType: input.eventType,
+        channel: "IN_APP_AND_EMAIL",
+        payload: {
+          title: input.title,
+          message: input.message,
+          audienceRole: input.audienceRole ?? "ADMIN",
+          ...(input.metadata ?? {}),
+        },
+        status: "PENDING",
+        inAppStatus: "PENDING",
+        emailStatus:
+          input.recipientEmail && input.recipientEmail.includes("@")
+            ? "PENDING"
+            : "SKIPPED_NO_RECIPIENT",
+        attempts: 0,
+        emailAttempts: 0,
+        maxAttempts: 5,
+        nextAttemptAt: now,
+        idempotencyKey,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: bookingNotificationOutbox.id });
 
-  return inserted?.id ?? null;
+    return inserted?.id ?? null;
+  } catch (err) {
+    // Handle concurrent duplicate enqueue via PostgreSQL unique constraint (23505)
+    if ((err as { code?: string })?.code === "23505") {
+      const [winner] = await executor
+        .select({ id: bookingNotificationOutbox.id })
+        .from(bookingNotificationOutbox)
+        .where(eq(bookingNotificationOutbox.idempotencyKey, idempotencyKey))
+        .limit(1);
+      return winner?.id ?? null;
+    }
+    throw err;
+  }
 }
 
-export type BookingEmailInterceptor = (input: {
-  to: string;
-  subject: string;
-  text: string;
-  eventType: string;
-  bookingId: string;
-}) => Promise<void> | void;
-
-let testBookingEmailInterceptor: BookingEmailInterceptor | null = null;
+export type BookingEmailInterceptor = BookingEmailTestInterceptor;
 
 export function setBookingEmailInterceptorForTests(
   fn: BookingEmailInterceptor | null
 ): void {
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Booking email test interceptor is prohibited in production.");
-  }
-  testBookingEmailInterceptor = fn;
-}
-
-async function tryDeliverOperationalEmail(params: {
-  to: string;
-  subject: string;
-  text: string;
-  eventType: string;
-  bookingId: string;
-}): Promise<{ sent: boolean; skipped?: boolean; error?: string }> {
-  if (testBookingEmailInterceptor && process.env.NODE_ENV !== "production") {
-    await testBookingEmailInterceptor(params);
-    return { sent: true };
-  }
-
-  let smtp: ReturnType<typeof resolveSmtpTransportConfig>;
-  try {
-    smtp = resolveSmtpTransportConfig();
-  } catch {
-    return { sent: false, skipped: true };
-  }
-
-  try {
-    const transporter = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.secure,
-      connectionTimeout: 8_000,
-      greetingTimeout: 8_000,
-      socketTimeout: 10_000,
-      auth: { user: smtp.user, pass: smtp.pass },
-    });
-
-    const fromAddress =
-      process.env.SMTP_FROM ||
-      `Little Steps Notifications <${smtp.user}>`;
-
-    await transporter.sendMail({
-      from: fromAddress.trim(),
-      to: params.to.trim(),
-      subject: params.subject,
-      text: params.text,
-    });
-    return { sent: true };
-  } catch (err) {
-    return {
-      sent: false,
-      error: err instanceof Error ? err.name : "EmailDeliveryError",
-    };
-  }
+  setOutboxEmailInterceptorForTests(fn);
 }
 
 /**
- * Post-commit outbox dispatcher. MUST ONLY be invoked AFTER a booking transaction
- * commits. Writes in-app notifications and attempts non-blocking Nodemailer dispatch.
- * Delivery errors never roll back or duplicate the committed booking.
+ * Post-commit outbox dispatcher. MUST ONLY be invoked AFTER a booking transaction commits.
+ * Delegates to the lease-based `processNotificationOutboxBatch` worker so concurrent
+ * instances never double-claim rows or duplicate in-app notifications.
+ * Delivery errors never roll back or corrupt the already-committed booking.
  */
 export async function flushBookingNotificationOutbox(
   outboxIds: string[]
@@ -156,93 +123,13 @@ export async function flushBookingNotificationOutbox(
   const validIds = outboxIds.filter(Boolean);
   if (validIds.length === 0) return { delivered: 0, failed: 0 };
 
-  const rows = await db
-    .select()
-    .from(bookingNotificationOutbox)
-    .where(inArray(bookingNotificationOutbox.id, validIds));
+  const result = await processNotificationOutboxBatch({
+    outboxIds: validIds,
+    batchSize: validIds.length,
+  });
 
-  let delivered = 0;
-  let failed = 0;
-
-  for (const row of rows) {
-    if (row.status === "DELIVERED") continue;
-
-    const payload = row.payload as {
-      title?: string;
-      message?: string;
-      audienceRole?: string;
-    };
-    const title = payload.title || `Booking Update (${row.eventType})`;
-    const message =
-      payload.message || "A childcare booking lifecycle update occurred.";
-    const audienceRole = payload.audienceRole || "ADMIN";
-
-    try {
-      await db.insert(notifications).values({
-        recipientUserId: row.recipientUserId ?? null,
-        audienceRole,
-        type: row.eventType,
-        title,
-        message,
-        entityType: "BOOKING",
-        entityId: row.bookingId,
-        isRead: false,
-        createdAt: new Date(),
-      });
-
-      let emailError: string | undefined;
-      if (row.recipientEmail && row.recipientEmail.includes("@")) {
-        const emailRes = await tryDeliverOperationalEmail({
-          to: row.recipientEmail,
-          subject: `Little Steps — ${title}`,
-          text: `${title}\n\n${message}\n\nBooking ID: ${row.bookingId}`,
-          eventType: row.eventType,
-          bookingId: row.bookingId,
-        });
-        if (!emailRes.sent && !emailRes.skipped) {
-          emailError = emailRes.error;
-        }
-      }
-
-      const now = new Date();
-      if (emailError) {
-        await db
-          .update(bookingNotificationOutbox)
-          .set({
-            status: "FAILED",
-            attempts: row.attempts + 1,
-            lastError: emailError,
-            updatedAt: now,
-          })
-          .where(eq(bookingNotificationOutbox.id, row.id));
-        failed++;
-      } else {
-        await db
-          .update(bookingNotificationOutbox)
-          .set({
-            status: "DELIVERED",
-            attempts: row.attempts + 1,
-            deliveredAt: now,
-            lastError: null,
-            updatedAt: now,
-          })
-          .where(eq(bookingNotificationOutbox.id, row.id));
-        delivered++;
-      }
-    } catch (err) {
-      failed++;
-      await db
-        .update(bookingNotificationOutbox)
-        .set({
-          status: "FAILED",
-          attempts: row.attempts + 1,
-          lastError: err instanceof Error ? err.name : "OutboxError",
-          updatedAt: new Date(),
-        })
-        .where(eq(bookingNotificationOutbox.id, row.id))
-        .catch(() => {});
-    }
-  }
-
-  return { delivered, failed };
+  return {
+    delivered: result.delivered,
+    failed: result.retryScheduled + result.permanentlyFailed,
+  };
 }

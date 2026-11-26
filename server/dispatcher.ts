@@ -12,10 +12,15 @@ import {
   cancelBookingSchema,
   checkInChildSchema,
   checkOutChildSchema,
+  cleanupExpiredHoldsSchema,
   confirmBookingSchema,
+  confirmGuardianPickupSchema,
+  createAuthorizedPickupSchema,
   createAvailabilityExceptionSchema,
   createBookingSchema,
   createCaregiverShiftSchema,
+  executeBookingReconciliationSchema,
+  processOutboxBatchSchema,
   rejectBookingSchema,
   rejectCaregiverVerificationSchema,
   rejectCenterVerificationSchema,
@@ -26,9 +31,12 @@ import {
   requestOtpSchema,
   rescheduleBookingSchema,
   resendOtpSchema,
+  retryOutboxItemSchema,
+  revokeAuthorizedPickupSchema,
   updateBookingStatusSchema,
   updateCaregiverShiftSchema,
   updateCenterStatusSchema,
+  updateChildAgeVerificationSchema,
   updateIncidentStatusSchema,
   updatePlatformSettingsSchema,
   updateUserStatusSchema,
@@ -80,6 +88,11 @@ import {
   rescheduleBooking,
 } from "./services/booking.service";
 import {
+  executeHistoricalBookingReconciliation,
+  inspectHistoricalBookingReconciliation,
+} from "./services/booking-reconciliation.service";
+import {
+  cleanupExpiredBookingHolds,
   createCenterAvailabilityException,
   getCenterAvailabilityRules,
   getCenterBookingPolicy,
@@ -99,6 +112,21 @@ import {
   listCaregiverShifts,
   updateCaregiverShift,
 } from "./services/caregiver-scheduling.service";
+import {
+  evaluateChildAgeEligibility,
+  updateChildAgeVerification,
+} from "./services/child-eligibility.service";
+import {
+  listBookingNotificationOutbox,
+  processNotificationOutboxBatch,
+  retryNotificationOutboxItem,
+} from "./services/notification-outbox.worker";
+import {
+  confirmPickupAuthorizationByGuardian,
+  createChildPickupAuthorization,
+  listChildAuthorizedPickups,
+  revokePickupAuthorization,
+} from "./services/pickup-authorization.service";
 import { validateRuntimeConfiguration } from "./config/runtime-config";
 import {
   getAdminDashboardActivity,
@@ -1277,6 +1305,7 @@ export async function dispatchAdminApiRequest(
         endTime: req.query.endTime,
         careType: req.query.careType,
         ageGroup: req.query.ageGroup,
+        childId: req.query.childId || undefined,
         childrenCount: req.query.childrenCount ?? 1,
         requiredCertifications: req.query.requiredCertifications
           ? req.query.requiredCertifications.split(",").map((s) => s.trim()).filter(Boolean)
@@ -1288,6 +1317,7 @@ export async function dispatchAdminApiRequest(
         endTime: new Date(parsed.endTime),
         careType: parsed.careType,
         ageGroup: parsed.ageGroup,
+        childId: parsed.childId,
         childrenCount: parsed.childrenCount,
         requiredCertifications: parsed.requiredCertifications,
       });
@@ -1710,13 +1740,288 @@ export async function dispatchAdminApiRequest(
     }
 
     // ==========================================
-    // 6. Booking Oversight & Phase 3 Transactional Booking Endpoints
+    // 5c. Phase 3.1 Child Age Eligibility & Authorized Pickup Safeguarding Endpoints
+    // ==========================================
+
+    if (
+      method === "GET" &&
+      req.segments[0] === "children" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "eligibility"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      if (!req.query.centerId) {
+        throw new AdminAuthError(
+          "MISSING_QUERY_PARAMETER",
+          "Query parameter 'centerId' is required.",
+          400
+        );
+      }
+      const now = new Date();
+      const startTime = parseIsoQueryDate(req.query.startTime, "startTime", now);
+      const endTime = parseIsoQueryDate(
+        req.query.endTime,
+        "endTime",
+        new Date(startTime.getTime() + 4 * 3600_000)
+      );
+      const eligibility = await evaluateChildAgeEligibility({
+        childId: req.segments[1]!,
+        centerId: req.query.centerId,
+        bookingStartTime: startTime,
+        bookingEndTime: endTime,
+        requestedAgeGroup: req.query.ageGroup ?? null,
+      });
+      return { status: 200, body: { success: true, data: eligibility } };
+    }
+
+    if (
+      method === "PATCH" &&
+      req.segments[0] === "children" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "age-verification"
+    ) {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = updateChildAgeVerificationSchema.parse(req.body);
+      const rawSource =
+        parsed.verificationSource ??
+        (parsed.ageVerificationSource === "PARENT_DECLARED"
+          ? "GUARDIAN_ATTESTED"
+          : parsed.ageVerificationSource) ??
+        "ADMIN_VERIFIED";
+      const updated = await updateChildAgeVerification({
+        childId: req.segments[1]!,
+        dateOfBirth: parsed.dateOfBirth,
+        ageMonths: parsed.ageMonths,
+        ageGroup: parsed.ageGroup,
+        verificationSource: rawSource,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Child age verification record updated.",
+          data: updated,
+        },
+      };
+    }
+
+    if (
+      method === "GET" &&
+      req.segments[0] === "children" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "authorized-pickups"
+    ) {
+      await requireAdminPermission(admin, "attendance:read", req, routeKey);
+      const data = await listChildAuthorizedPickups({
+        childId: req.segments[1]!,
+      });
+      return { status: 200, body: { success: true, data } };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "children" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "authorized-pickups"
+    ) {
+      await requireAdminPermission(admin, "attendance:manage", req, routeKey);
+      const parsed = createAuthorizedPickupSchema.parse(req.body);
+      const created = await createChildPickupAuthorization({
+        childId: req.segments[1]!,
+        centerId: parsed.centerId ?? null,
+        pickupPersonName: (parsed.pickupPersonName ?? parsed.fullName)!,
+        relationship: parsed.relationship,
+        contactPhone: parsed.contactPhone ?? parsed.phone ?? null,
+        verificationMethod:
+          parsed.verificationMethod ??
+          (parsed.guardianPin ? "GUARDIAN_PIN" : "GOVERNMENT_ID"),
+        guardianPin: parsed.guardianPin ?? null,
+        effectiveFrom: parsed.effectiveFrom
+          ? new Date(parsed.effectiveFrom)
+          : undefined,
+        expiresAt: parsed.expiresAt ? new Date(parsed.expiresAt) : null,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message:
+            created.pickup.authorizationStatus === "ACTIVE"
+              ? "Authorized pickup contact registered and activated."
+              : "Authorized pickup contact created in PENDING_GUARDIAN state; verification challenge dispatched to registered parent.",
+          data: created,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "authorized-pickups" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "confirm-guardian"
+    ) {
+      await requireAdminPermission(admin, "attendance:manage", req, routeKey);
+      const parsed = confirmGuardianPickupSchema.parse(req.body);
+      const confirmed = await confirmPickupAuthorizationByGuardian({
+        pickupId: req.segments[1]!,
+        guardianVerificationCode: parsed.guardianVerificationCode,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Guardian challenge verified; pickup delegate is now ACTIVE.",
+          data: confirmed,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "authorized-pickups" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "revoke"
+    ) {
+      await requireAdminPermission(admin, "attendance:manage", req, routeKey);
+      const parsed = revokeAuthorizedPickupSchema.parse(req.body);
+      const revoked = await revokePickupAuthorization({
+        pickupId: req.segments[1]!,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Pickup authorization revoked immediately.",
+          data: revoked,
+        },
+      };
+    }
+
+    // ==========================================
+    // 6. Booking Oversight & Phase 3 / 3.1 Transactional Booking Endpoints
     // ==========================================
 
     if (routeKey === "GET /bookings/diagnostics/migration-impact") {
       await requireAdminPermission(admin, "bookings:read", req, routeKey);
       const report = await inspectPhase3HistoricalBookingImpact();
       return { status: 200, body: { success: true, data: report } };
+    }
+
+    if (routeKey === "GET /bookings/diagnostics/reconciliation-report") {
+      await requireAdminPermission(admin, "bookings:read", req, routeKey);
+      const report = await inspectHistoricalBookingReconciliation();
+      return { status: 200, body: { success: true, data: report } };
+    }
+
+    if (routeKey === "POST /bookings/diagnostics/reconcile") {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = executeBookingReconciliationSchema.parse(req.body ?? {});
+      const result = await executeHistoricalBookingReconciliation({
+        dryRun: parsed.dryRun,
+        confirmOperatorAuthorization: parsed.confirmOperatorAuthorization,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: result.dryRun
+            ? "Dry-run historical booking reconciliation plan generated (no database rows modified)."
+            : "Controlled historical booking reconciliation completed.",
+          data: result,
+        },
+      };
+    }
+
+    if (routeKey === "POST /bookings/maintenance/cleanup-holds") {
+      await requireAdminPermission(admin, "availability:manage", req, routeKey);
+      const parsed = cleanupExpiredHoldsSchema.parse(req.body ?? {});
+      const result = await cleanupExpiredBookingHolds({
+        centerId: parsed.centerId,
+        batchSize: parsed.batchSize ?? parsed.batchLimit,
+        dryRun: parsed.dryRun,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: `Expired temporary hold cleanup completed (${result.expiredAllocationIds.length} hold(s) expired).`,
+          data: result,
+        },
+      };
+    }
+
+    if (routeKey === "GET /bookings/notifications/outbox") {
+      await requireAdminPermission(admin, "bookings:read", req, routeKey);
+      const items = await listBookingNotificationOutbox({
+        bookingId: req.query.bookingId,
+        status: req.query.status,
+        limit: req.query.limit ? Number(req.query.limit) : 50,
+      });
+      return { status: 200, body: { success: true, data: items } };
+    }
+
+    if (routeKey === "POST /bookings/notifications/outbox/process") {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = processOutboxBatchSchema.parse(req.body ?? {});
+      const result = await processNotificationOutboxBatch({
+        batchSize: parsed.batchSize,
+        workerId: parsed.workerId,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: `Processed ${result.claimed} notification outbox item(s).`,
+          data: result,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments[1] === "notifications" &&
+      req.segments[2] === "outbox" &&
+      req.segments.length === 5 &&
+      req.segments[4] === "retry"
+    ) {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      retryOutboxItemSchema.parse(req.body ?? {});
+      const result = await retryNotificationOutboxItem({
+        outboxId: req.segments[3]!,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Notification outbox item queued and retried.",
+          data: result,
+        },
+      };
     }
 
     if (routeKey === "GET /bookings") {
@@ -1887,6 +2192,7 @@ export async function dispatchAdminApiRequest(
       const updated = await rejectBooking({
         bookingId: req.segments[1]!,
         reason: parsed.reason,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
         admin,
         ipAddress: req.ipAddress,
         userAgent: req.userAgent,
@@ -1913,7 +2219,7 @@ export async function dispatchAdminApiRequest(
         bookingId: req.segments[1]!,
         reason: parsed.reason,
         bypassCutoff: parsed.bypassCutoff,
-        idempotencyKey: headerIdempotencyKey,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
         admin,
         ipAddress: req.ipAddress,
         userAgent: req.userAgent,
@@ -1946,6 +2252,7 @@ export async function dispatchAdminApiRequest(
         reason: parsed.reason,
         caregiverIds: parsed.caregiverIds,
         bypassCutoff: parsed.bypassCutoff,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
         admin,
         ipAddress: req.ipAddress,
         userAgent: req.userAgent,
@@ -2042,6 +2349,9 @@ export async function dispatchAdminApiRequest(
         authorizedGuardianRelationship: parsed.authorizedGuardianRelationship,
         pickupVerificationMethod: parsed.pickupVerificationMethod,
         pickupVerified: parsed.pickupVerified,
+        authorizedPickupId: parsed.authorizedPickupId ?? null,
+        guardianPin: parsed.guardianPin,
+        emergencyOverride: parsed.emergencyOverride,
         notes: parsed.notes,
         idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
         admin,
@@ -2090,6 +2400,7 @@ export async function dispatchAdminApiRequest(
         reason: parsed.reason,
         authorizedGuardianName: parsed.authorizedGuardianName,
         notes: parsed.notes,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
         admin,
         ipAddress: req.ipAddress,
         userAgent: req.userAgent,

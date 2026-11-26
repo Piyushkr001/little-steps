@@ -81,6 +81,24 @@ jobs:
       - name: Run Phase 3 Attendance & Physical Occupancy Suite
         run: ./node_modules/.bin/jiti tests/attendance.test.ts
 
+      - name: Run Phase 3.1 Child Age Eligibility Suite
+        run: ./node_modules/.bin/jiti tests/child-eligibility.test.ts
+
+      - name: Run Phase 3.1 Authorized Child Pickup Safeguarding Suite
+        run: ./node_modules/.bin/jiti tests/authorized-pickup.test.ts
+
+      - name: Run Phase 3.1 Scoped Booking Operation Idempotency Suite
+        run: ./node_modules/.bin/jiti tests/booking-idempotency.test.ts
+
+      - name: Run Phase 3.1 Notification Outbox & Channel Delivery Suite
+        run: ./node_modules/.bin/jiti tests/notification-outbox.test.ts
+
+      - name: Run Phase 3.1 Subinterval Capacity Exceptions & Read-Only GET Suite
+        run: ./node_modules/.bin/jiti tests/capacity-exceptions.test.ts
+
+      - name: Run Phase 3.1 Historical Booking Reconciliation & Retention Suite
+        run: ./node_modules/.bin/jiti tests/booking-reconciliation.test.ts
+
       - name: Apply Drizzle migrations to isolated CI PostgreSQL database
         run: ./node_modules/.bin/drizzle-kit migrate
 
@@ -89,7 +107,7 @@ jobs:
           NODE_ENV: "test"
         run: ./node_modules/.bin/jiti tests/postgres-transaction.test.ts
 
-      - name: Run Required Live PostgreSQL Booking Concurrency Suite (Phase 3)
+      - name: Run Required Live PostgreSQL Booking Concurrency Suite (Phase 3 & 3.1)
         env:
           NODE_ENV: "test"
         run: ./node_modules/.bin/jiti tests/capacity-concurrency.test.ts

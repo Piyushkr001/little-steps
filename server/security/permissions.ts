@@ -23,6 +23,7 @@ export const ALL_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
   "bookings:manage",
   "attendance:read",
   "attendance:manage",
+  "attendance:override_pickup",
   "incidents:read",
   "incidents:manage",
   "reports:read",
@@ -52,6 +53,7 @@ export const ADMIN_ALLOWED_PERMISSIONS: ReadonlySet<AdminPermission> =
     "bookings:manage",
     "attendance:read",
     "attendance:manage",
+    "attendance:override_pickup",
     "incidents:read",
     "incidents:manage",
     "reports:read",
@@ -96,6 +98,7 @@ const IMPLIED_READ_PERMISSIONS: Partial<
   "caregivers:schedule": ["availability:read"],
   "bookings:manage": ["bookings:read", "availability:read"],
   "attendance:manage": ["attendance:read", "bookings:read"],
+  "attendance:override_pickup": ["attendance:read", "bookings:read"],
   "incidents:manage": ["incidents:read"],
 };
 

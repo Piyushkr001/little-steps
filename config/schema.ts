@@ -682,15 +682,25 @@ export const children = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     firstName: varchar("first_name", { length: 120 }).notNull(),
+    dateOfBirth: varchar("date_of_birth", { length: 10 }),
     ageMonths: integer("age_months").notNull(),
     ageGroup: varchar("age_group", { length: 60 }).notNull(),
+    ageVerifiedAt: timestamp("age_verified_at", { withTimezone: true }),
+    ageVerificationSource: varchar("age_verification_source", { length: 60 }),
     hasMedicalNotes: boolean("has_medical_notes").notNull().default(false),
     emergencyContactPhone: varchar("emergency_contact_phone", { length: 50 }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
   },
-  (t) => [index("children_parent_id_idx").on(t.parentId)]
+  (t) => [
+    index("children_parent_id_idx").on(t.parentId),
+    check("children_age_months_bounds", sql`${t.ageMonths} >= 0 AND ${t.ageMonths} <= 240`),
+    check(
+      "children_age_verif_source_valid",
+      sql`${t.ageVerificationSource} IS NULL OR ${t.ageVerificationSource} IN ('GUARDIAN_ATTESTED', 'ADMIN_VERIFIED', 'DOCUMENT_VERIFIED', 'UNVERIFIED')`
+    ),
+  ]
 );
 
 export interface BookingPricingSnapshot {
@@ -1007,6 +1017,9 @@ export const centerBookingPolicies = pgTable(
     overnightSafetyPolicyVerified: boolean("overnight_safety_policy_verified")
       .notNull()
       .default(false),
+    staffingAssignmentMode: varchar("staffing_assignment_mode", { length: 40 })
+      .notNull()
+      .default("ROSTER_RATIO_WITH_OPTIONAL_NAMED"),
     cancellationPolicyText: text("cancellation_policy_text"),
     updatedBy: uuid("updated_by").references(() => users.id, {
       onDelete: "set null",
@@ -1032,6 +1045,10 @@ export const centerBookingPolicies = pgTable(
     check(
       "center_policy_windows_nonneg",
       sql`${t.checkInEarlyGraceMinutes} >= 0 AND ${t.checkInLateGraceMinutes} >= 0 AND ${t.checkOutGraceMinutes} >= 0 AND ${t.noShowCutoffMinutes} >= 0 AND ${t.cancellationCutoffMinutes} >= 0 AND ${t.modificationCutoffMinutes} >= 0 AND ${t.holdDurationMinutes} > 0`
+    ),
+    check(
+      "center_policy_staffing_mode_valid",
+      sql`${t.staffingAssignmentMode} IN ('NAMED_SHIFT_REQUIRED', 'ROSTER_RATIO_WITH_OPTIONAL_NAMED')`
     ),
   ]
 );
@@ -1206,13 +1223,139 @@ export const bookingAllocations = pgTable(
   ]
 );
 
+export const authorizedPickups = pgTable(
+  "authorized_pickups",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    childId: uuid("child_id")
+      .notNull()
+      .references(() => children.id, { onDelete: "restrict" }),
+    parentId: uuid("parent_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    centerId: uuid("center_id").references(() => centers.id, {
+      onDelete: "cascade",
+    }),
+    pickupPersonName: varchar("pickup_person_name", { length: 255 }).notNull(),
+    relationship: varchar("relationship", { length: 100 }).notNull(),
+    contactPhone: varchar("contact_phone", { length: 50 }),
+    verificationMethod: varchar("verification_method", { length: 60 })
+      .notNull()
+      .default("GOVERNMENT_ID"),
+    pinHash: varchar("pin_hash", { length: 255 }),
+    authorizationStatus: varchar("authorization_status", { length: 40 })
+      .notNull()
+      .default("PENDING_GUARDIAN"),
+    authorizationSource: varchar("authorization_source", { length: 60 })
+      .notNull()
+      .default("GUARDIAN_CHALLENGE_OTP"),
+    guardianChallengeHash: varchar("guardian_challenge_hash", { length: 255 }),
+    guardianChallengeExpiresAt: timestamp("guardian_challenge_expires_at", {
+      withTimezone: true,
+    }),
+    guardianConfirmedAt: timestamp("guardian_confirmed_at", {
+      withTimezone: true,
+    }),
+    effectiveFrom: timestamp("effective_from", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedBy: uuid("revoked_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    revokedReason: text("revoked_reason"),
+    createdBy: uuid("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    updatedBy: uuid("updated_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("authorized_pickups_child_status_idx").on(
+      t.childId,
+      t.authorizationStatus
+    ),
+    index("authorized_pickups_parent_idx").on(t.parentId),
+    index("authorized_pickups_center_idx").on(t.centerId),
+    check(
+      "authorized_pickups_status_valid",
+      sql`${t.authorizationStatus} IN ('PENDING_GUARDIAN', 'ACTIVE', 'REVOKED', 'EXPIRED')`
+    ),
+    check(
+      "authorized_pickups_method_valid",
+      sql`${t.verificationMethod} IN ('GOVERNMENT_ID', 'GUARDIAN_PIN', 'AUTHORIZED_PICKUP_LIST')`
+    ),
+    check(
+      "authorized_pickups_source_valid",
+      sql`${t.authorizationSource} IN ('AUTHENTICATED_GUARDIAN', 'GUARDIAN_CHALLENGE_OTP')`
+    ),
+    check(
+      "authorized_pickups_window_valid",
+      sql`${t.expiresAt} IS NULL OR ${t.expiresAt} > ${t.effectiveFrom}`
+    ),
+  ]
+);
+
+export const bookingOperationIdempotency = pgTable(
+  "booking_operation_idempotency",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    actorScope: varchar("actor_scope", { length: 40 })
+      .notNull()
+      .default("ADMIN"),
+    operation: varchar("operation", { length: 60 }).notNull(),
+    targetResourceId: varchar("target_resource_id", { length: 128 }),
+    idempotencyKey: varchar("idempotency_key", { length: 128 }).notNull(),
+    requestFingerprint: varchar("request_fingerprint", {
+      length: 64,
+    }).notNull(),
+    status: varchar("status", { length: 30 }).notNull().default("COMPLETED"),
+    resultResourceId: uuid("result_resource_id"),
+    responseStatusCode: integer("response_status_code"),
+    responseSnapshot: jsonb("response_snapshot").$type<
+      Record<string, unknown>
+    >(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    uniqueIndex("booking_op_idemp_actor_key_idx").on(
+      t.actorId,
+      t.idempotencyKey
+    ),
+    index("booking_op_idemp_expires_idx").on(t.expiresAt),
+    index("booking_op_idemp_resource_idx").on(t.operation, t.targetResourceId),
+    check(
+      "booking_op_idemp_status_valid",
+      sql`${t.status} IN ('IN_PROGRESS', 'COMPLETED', 'FAILED')`
+    ),
+  ]
+);
+
 export const attendanceEvents = pgTable(
   "attendance_events",
   {
     id: uuid("id").defaultRandom().primaryKey(),
     bookingId: uuid("booking_id")
       .notNull()
-      .references(() => bookings.id, { onDelete: "cascade" }),
+      .references(() => bookings.id, { onDelete: "restrict" }),
     childId: uuid("child_id")
       .notNull()
       .references(() => children.id, { onDelete: "restrict" }),
@@ -1227,6 +1370,10 @@ export const attendanceEvents = pgTable(
       onDelete: "set null",
     }),
     performedByRole: varchar("performed_by_role", { length: 50 }).notNull(),
+    authorizedPickupId: uuid("authorized_pickup_id").references(
+      () => authorizedPickups.id,
+      { onDelete: "set null" }
+    ),
     authorizedGuardianName: varchar("authorized_guardian_name", {
       length: 255,
     }),
@@ -1237,6 +1384,11 @@ export const attendanceEvents = pgTable(
       length: 80,
     }),
     pickupVerified: boolean("pickup_verified").notNull().default(false),
+    overrideApprovedBy: uuid("override_approved_by").references(
+      () => users.id,
+      { onDelete: "set null" }
+    ),
+    overrideReason: text("override_reason"),
     notes: text("notes"),
     correctsEventId: uuid("corrects_event_id"),
     correctionMetadata: jsonb("correction_metadata").$type<
@@ -1276,7 +1428,22 @@ export const bookingNotificationOutbox = pgTable(
       .default("IN_APP_AND_EMAIL"),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
     status: varchar("status", { length: 30 }).notNull().default("PENDING"),
+    inAppStatus: varchar("in_app_status", { length: 30 })
+      .notNull()
+      .default("PENDING"),
+    inAppDeliveredAt: timestamp("in_app_delivered_at", { withTimezone: true }),
+    emailStatus: varchar("email_status", { length: 30 })
+      .notNull()
+      .default("PENDING"),
     attempts: integer("attempts").notNull().default(0),
+    emailAttempts: integer("email_attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    claimedByWorkerId: varchar("claimed_by_worker_id", { length: 120 }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
     lastError: text("last_error"),
     idempotencyKey: varchar("idempotency_key", { length: 160 }).notNull(),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
@@ -1290,11 +1457,25 @@ export const bookingNotificationOutbox = pgTable(
   (t) => [
     uniqueIndex("booking_notif_outbox_idemp_idx").on(t.idempotencyKey),
     index("booking_notif_outbox_status_idx").on(t.status, t.createdAt),
+    index("booking_notif_outbox_claim_idx").on(
+      t.status,
+      t.nextAttemptAt,
+      t.leaseExpiresAt
+    ),
     index("booking_notif_outbox_booking_idx").on(t.bookingId),
     check(
       "booking_notif_outbox_status_valid",
-      sql`${t.status} IN ('PENDING', 'DELIVERED', 'FAILED')`
+      sql`${t.status} IN ('PENDING', 'PROCESSING', 'DELIVERED', 'RETRY_SCHEDULED', 'FAILED', 'PERMANENTLY_FAILED')`
     ),
+    check(
+      "booking_notif_in_app_status_valid",
+      sql`${t.inAppStatus} IN ('PENDING', 'DELIVERED', 'SKIPPED')`
+    ),
+    check(
+      "booking_notif_email_status_valid",
+      sql`${t.emailStatus} IN ('PENDING', 'SENT', 'SKIPPED_UNCONFIGURED', 'SKIPPED_NO_RECIPIENT', 'RETRY_SCHEDULED', 'PERMANENTLY_FAILED')`
+    ),
+    check("booking_notif_max_attempts_pos", sql`${t.maxAttempts} >= 1`),
   ]
 );
 
@@ -1403,6 +1584,10 @@ export const notifications = pgTable(
     recipientUserId: uuid("recipient_user_id").references(() => users.id, {
       onDelete: "cascade",
     }),
+    sourceOutboxId: uuid("source_outbox_id").references(
+      () => bookingNotificationOutbox.id,
+      { onDelete: "set null" }
+    ),
     audienceRole: varchar("audience_role", { length: 50 })
       .notNull()
       .default("ADMIN"),
@@ -1419,6 +1604,7 @@ export const notifications = pgTable(
   (t) => [
     index("notifications_recipient_idx").on(t.recipientUserId, t.isRead),
     index("notifications_audience_idx").on(t.audienceRole, t.createdAt),
+    uniqueIndex("notifications_source_outbox_unique_idx").on(t.sourceOutboxId),
   ]
 );
 
@@ -1502,6 +1688,9 @@ export type CenterBookingPolicy = typeof centerBookingPolicies.$inferSelect;
 export type CaregiverShift = typeof caregiverShifts.$inferSelect;
 export type CaregiverAssignment = typeof caregiverAssignments.$inferSelect;
 export type BookingAllocation = typeof bookingAllocations.$inferSelect;
+export type AuthorizedPickup = typeof authorizedPickups.$inferSelect;
+export type BookingOperationIdempotencyRecord =
+  typeof bookingOperationIdempotency.$inferSelect;
 export type AttendanceEvent = typeof attendanceEvents.$inferSelect;
 export type BookingNotificationOutboxItem =
   typeof bookingNotificationOutbox.$inferSelect;

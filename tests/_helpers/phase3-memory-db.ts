@@ -7,8 +7,10 @@ import {
   adminProfiles,
   adminSessions,
   attendanceEvents,
+  authorizedPickups,
   bookingAllocations,
   bookingNotificationOutbox,
+  bookingOperationIdempotency,
   bookings,
   bookingStatusHistory,
   capacityRules,
@@ -162,6 +164,12 @@ function evalClause(
 }
 
 export function createPhase3MemoryDb() {
+  // Provide isolated test-only cryptographic secrets when running unit suites without .env
+  process.env.ADMIN_SESSION_SECRET ||=
+    "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
+  process.env.ADMIN_OTP_HMAC_SECRET ||=
+    "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
   const tables = new Map<object, Row[]>([
     [users, []],
     [userRoles, []],
@@ -182,6 +190,8 @@ export function createPhase3MemoryDb() {
     [caregiverAssignments, []],
     [bookingAllocations, []],
     [attendanceEvents, []],
+    [authorizedPickups, []],
+    [bookingOperationIdempotency, []],
     [bookingNotificationOutbox, []],
     [disputes, []],
     [notifications, []],
@@ -325,6 +335,13 @@ export function createPhase3MemoryDb() {
               rec.minAdvanceMinutes ??= 0;
               rec.bookingCutoffMinutes ??= 0;
               rec.isActive ??= true;
+            } else if (table === children) {
+              rec.dateOfBirth ??= null;
+              rec.ageVerifiedAt ??= null;
+              rec.ageVerificationSource ??= null;
+              rec.medicalNotes ??= null;
+              rec.allergies ??= null;
+              rec.specialNeeds ??= null;
             } else if (table === centerBookingPolicies) {
               rec.policyVersion ??= 1;
               rec.minimumCharge ??= "0.00";
@@ -336,16 +353,82 @@ export function createPhase3MemoryDb() {
               rec.cancellationCutoffMinutes ??= 120;
               rec.modificationCutoffMinutes ??= 120;
               rec.holdDurationMinutes ??= 15;
+              rec.staffingAssignmentMode ??= "ROSTER_RATIO_WITH_OPTIONAL_NAMED";
               rec.overnightSafetyPolicyVerified ??= false;
             } else if (table === caregiverShifts) {
               rec.status ??= "SCHEDULED";
               rec.breaks ??= [];
               rec.supportedAgeGroups ??= [];
+            } else if (table === caregiverAssignments) {
+              rec.shiftId ??= null;
             } else if (table === attendanceEvents) {
               rec.pickupVerified ??= false;
+              rec.authorizedPickupId ??= null;
+              rec.overrideApprovedBy ??= null;
+              rec.overrideReason ??= null;
               rec.correctsEventId ??= null;
               rec.correctionMetadata ??= null;
               rec.idempotencyKey ??= null;
+            } else if (table === authorizedPickups) {
+              rec.centerId ??= null;
+              rec.contactPhone ??= null;
+              rec.pinHash ??= null;
+              rec.guardianChallengeHash ??= null;
+              rec.guardianChallengeExpiresAt ??= null;
+              rec.guardianConfirmedAt ??= null;
+              rec.expiresAt ??= null;
+              rec.revokedAt ??= null;
+              rec.revokedBy ??= null;
+              rec.revokedReason ??= null;
+            } else if (table === bookingOperationIdempotency) {
+              const dup = getRows(bookingOperationIdempotency).some(
+                (r) =>
+                  r.actorId === rec.actorId &&
+                  r.idempotencyKey === rec.idempotencyKey
+              );
+              if (dup) {
+                const pgErr = Object.assign(
+                  new Error("duplicate key value violates unique constraint booking_op_idemp_actor_key_idx"),
+                  { code: "23505" }
+                );
+                return {
+                  returning: () => Promise.reject(pgErr),
+                  then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
+                    Promise.reject(pgErr).then(undefined, fail),
+                };
+              }
+            } else if (table === bookingNotificationOutbox) {
+              rec.status ??= "PENDING";
+              rec.inAppStatus ??= "PENDING";
+              rec.inAppDeliveredAt ??= null;
+              rec.emailStatus ??= "PENDING";
+              rec.attempts ??= 0;
+              rec.emailAttempts ??= 0;
+              rec.maxAttempts ??= 5;
+              rec.nextAttemptAt ??= now;
+              rec.claimedByWorkerId ??= null;
+              rec.claimedAt ??= null;
+              rec.leaseExpiresAt ??= null;
+              rec.deliveredAt ??= null;
+              rec.lastError ??= null;
+            } else if (table === notifications) {
+              rec.sourceOutboxId ??= null;
+              if (rec.sourceOutboxId) {
+                const dup = getRows(notifications).some(
+                  (r) => r.sourceOutboxId === rec.sourceOutboxId
+                );
+                if (dup) {
+                  const pgErr = Object.assign(
+                    new Error("duplicate key value violates unique constraint notifications_source_outbox_unique_idx"),
+                    { code: "23505" }
+                  );
+                  return {
+                    returning: () => Promise.reject(pgErr),
+                    then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
+                      Promise.reject(pgErr).then(undefined, fail),
+                  };
+                }
+              }
             }
             getRows(table).push(rec);
             created.push({ ...rec });
@@ -399,6 +482,21 @@ export function createPhase3MemoryDb() {
     delete(table: object) {
       return {
         where(c: unknown) {
+          const toDelete = getRows(table).filter((r) => matchRow(table, r, c));
+          if (table === bookings && toDelete.length > 0) {
+            const eventRows = getRows(attendanceEvents);
+            for (const bk of toDelete) {
+              if (eventRows.some((ev) => ev.bookingId === bk.id)) {
+                const fkErr = Object.assign(
+                  new Error(
+                    "update or delete on table \"bookings\" violates foreign key constraint \"attendance_events_booking_id_bookings_id_fk\""
+                  ),
+                  { code: "23503" }
+                );
+                return Promise.reject(fkErr);
+              }
+            }
+          }
           tables.set(
             table,
             getRows(table).filter((r) => !matchRow(table, r, c))

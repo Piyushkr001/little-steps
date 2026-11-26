@@ -1,0 +1,2383 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "88d10767-9045-4c2c-a7bb-44b5ccfa3009",
+  "prevIds": [
+    "f66158e2-ef70-4941-bf77-936f4cfd439a"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|tbl|public.authorized_pickups",
+        "n|tbl|public.authorized_pickups",
+        "e|tbl|public.authorized_pickups",
+        "n|rel|public.authorized_pickups",
+        "n|type|public.authorized_pickups",
+        "n|rel|public.authorized_pickups_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_operation_idempotency"
+      ],
+      "writes": [
+        "s|tbl|public.booking_operation_idempotency",
+        "n|tbl|public.booking_operation_idempotency",
+        "e|tbl|public.booking_operation_idempotency",
+        "n|rel|public.booking_operation_idempotency",
+        "n|type|public.booking_operation_idempotency",
+        "n|rel|public.booking_operation_idempotency_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "attendance_events",
+        "authorized_pickup_id"
+      ],
+      "writes": [
+        "s|col|public.attendance_events.authorized_pickup_id",
+        "n|col|public.attendance_events.authorized_pickup_id",
+        "e|col|public.attendance_events.authorized_pickup_id"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "attendance_events",
+        "override_approved_by"
+      ],
+      "writes": [
+        "s|col|public.attendance_events.override_approved_by",
+        "n|col|public.attendance_events.override_approved_by",
+        "e|col|public.attendance_events.override_approved_by"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "attendance_events",
+        "override_reason"
+      ],
+      "writes": [
+        "s|col|public.attendance_events.override_reason",
+        "n|col|public.attendance_events.override_reason",
+        "e|col|public.attendance_events.override_reason"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "in_app_status"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.in_app_status",
+        "n|col|public.booking_notification_outbox.in_app_status",
+        "e|col|public.booking_notification_outbox.in_app_status"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "in_app_delivered_at"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.in_app_delivered_at",
+        "n|col|public.booking_notification_outbox.in_app_delivered_at",
+        "e|col|public.booking_notification_outbox.in_app_delivered_at"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "email_status"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.email_status",
+        "n|col|public.booking_notification_outbox.email_status",
+        "e|col|public.booking_notification_outbox.email_status"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "email_attempts"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.email_attempts",
+        "n|col|public.booking_notification_outbox.email_attempts",
+        "e|col|public.booking_notification_outbox.email_attempts"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "max_attempts"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.max_attempts",
+        "n|col|public.booking_notification_outbox.max_attempts",
+        "e|col|public.booking_notification_outbox.max_attempts"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "next_attempt_at"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.next_attempt_at",
+        "n|col|public.booking_notification_outbox.next_attempt_at",
+        "e|col|public.booking_notification_outbox.next_attempt_at"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "claimed_by_worker_id"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.claimed_by_worker_id",
+        "n|col|public.booking_notification_outbox.claimed_by_worker_id",
+        "e|col|public.booking_notification_outbox.claimed_by_worker_id"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "claimed_at"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.claimed_at",
+        "n|col|public.booking_notification_outbox.claimed_at",
+        "e|col|public.booking_notification_outbox.claimed_at"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_notification_outbox",
+        "lease_expires_at"
+      ],
+      "writes": [
+        "s|col|public.booking_notification_outbox.lease_expires_at",
+        "n|col|public.booking_notification_outbox.lease_expires_at",
+        "e|col|public.booking_notification_outbox.lease_expires_at"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "center_booking_policies",
+        "staffing_assignment_mode"
+      ],
+      "writes": [
+        "s|col|public.center_booking_policies.staffing_assignment_mode",
+        "n|col|public.center_booking_policies.staffing_assignment_mode",
+        "e|col|public.center_booking_policies.staffing_assignment_mode"
+      ],
+      "reads": [
+        "n|tbl|public.center_booking_policies",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "children",
+        "date_of_birth"
+      ],
+      "writes": [
+        "s|col|public.children.date_of_birth",
+        "n|col|public.children.date_of_birth",
+        "e|col|public.children.date_of_birth"
+      ],
+      "reads": [
+        "n|tbl|public.children",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "children",
+        "age_verified_at"
+      ],
+      "writes": [
+        "s|col|public.children.age_verified_at",
+        "n|col|public.children.age_verified_at",
+        "e|col|public.children.age_verified_at"
+      ],
+      "reads": [
+        "n|tbl|public.children",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "children",
+        "age_verification_source"
+      ],
+      "writes": [
+        "s|col|public.children.age_verification_source",
+        "n|col|public.children.age_verification_source",
+        "e|col|public.children.age_verification_source"
+      ],
+      "reads": [
+        "n|tbl|public.children",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "notifications",
+        "source_outbox_id"
+      ],
+      "writes": [
+        "s|col|public.notifications.source_outbox_id",
+        "n|col|public.notifications.source_outbox_id",
+        "e|col|public.notifications.source_outbox_id"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "authorized_pickups",
+        "authorized_pickups_child_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.authorized_pickups_child_status_idx",
+        "n|idx|public.authorized_pickups_child_status_idx",
+        "e|idx|public.authorized_pickups_child_status_idx",
+        "n|rel|public.authorized_pickups_child_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.child_id",
+        "n|col|public.authorized_pickups.authorization_status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "authorized_pickups",
+        "authorized_pickups_parent_idx"
+      ],
+      "writes": [
+        "s|idx|public.authorized_pickups_parent_idx",
+        "n|idx|public.authorized_pickups_parent_idx",
+        "e|idx|public.authorized_pickups_parent_idx",
+        "n|rel|public.authorized_pickups_parent_idx"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.parent_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "authorized_pickups",
+        "authorized_pickups_center_idx"
+      ],
+      "writes": [
+        "s|idx|public.authorized_pickups_center_idx",
+        "n|idx|public.authorized_pickups_center_idx",
+        "e|idx|public.authorized_pickups_center_idx",
+        "n|rel|public.authorized_pickups_center_idx"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.center_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_notification_outbox",
+        "booking_notif_outbox_claim_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_notif_outbox_claim_idx",
+        "n|idx|public.booking_notif_outbox_claim_idx",
+        "e|idx|public.booking_notif_outbox_claim_idx",
+        "n|rel|public.booking_notif_outbox_claim_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.status",
+        "n|col|public.booking_notification_outbox.next_attempt_at",
+        "n|col|public.booking_notification_outbox.lease_expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_operation_idempotency",
+        "booking_op_idemp_actor_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_op_idemp_actor_key_idx",
+        "n|idx|public.booking_op_idemp_actor_key_idx",
+        "e|idx|public.booking_op_idemp_actor_key_idx",
+        "n|rel|public.booking_op_idemp_actor_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public",
+        "n|col|public.booking_operation_idempotency.actor_id",
+        "n|col|public.booking_operation_idempotency.idempotency_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_operation_idempotency",
+        "booking_op_idemp_expires_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_op_idemp_expires_idx",
+        "n|idx|public.booking_op_idemp_expires_idx",
+        "e|idx|public.booking_op_idemp_expires_idx",
+        "n|rel|public.booking_op_idemp_expires_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public",
+        "n|col|public.booking_operation_idempotency.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_operation_idempotency",
+        "booking_op_idemp_resource_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_op_idemp_resource_idx",
+        "n|idx|public.booking_op_idemp_resource_idx",
+        "e|idx|public.booking_op_idemp_resource_idx",
+        "n|rel|public.booking_op_idemp_resource_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public",
+        "n|col|public.booking_operation_idempotency.operation",
+        "n|col|public.booking_operation_idempotency.target_resource_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "notifications",
+        "notifications_source_outbox_unique_idx"
+      ],
+      "writes": [
+        "s|idx|public.notifications_source_outbox_unique_idx",
+        "n|idx|public.notifications_source_outbox_unique_idx",
+        "e|idx|public.notifications_source_outbox_unique_idx",
+        "n|rel|public.notifications_source_outbox_unique_idx"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public",
+        "n|col|public.notifications.source_outbox_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_Z26g26PlEGvs_fkey",
+        "n|fk|public.attendance_events.attendance_events_Z26g26PlEGvs_fkey",
+        "e|fk|public.attendance_events.attendance_events_Z26g26PlEGvs_fkey",
+        "n|con|public.attendance_events.attendance_events_Z26g26PlEGvs_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|col|public.attendance_events.authorized_pickup_id",
+        "n|col|public.authorized_pickups.id",
+        "e|uniqueness|public.authorized_pickups.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_override_approved_by_users_id_fkey",
+        "n|fk|public.attendance_events.attendance_events_override_approved_by_users_id_fkey",
+        "e|fk|public.attendance_events.attendance_events_override_approved_by_users_id_fkey",
+        "n|con|public.attendance_events.attendance_events_override_approved_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.attendance_events.override_approved_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|fk|public.authorized_pickups.authorized_pickups_child_id_children_id_fkey",
+        "n|fk|public.authorized_pickups.authorized_pickups_child_id_children_id_fkey",
+        "e|fk|public.authorized_pickups.authorized_pickups_child_id_children_id_fkey",
+        "n|con|public.authorized_pickups.authorized_pickups_child_id_children_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|tbl|public.children",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.child_id",
+        "n|col|public.children.id",
+        "e|uniqueness|public.children.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|fk|public.authorized_pickups.authorized_pickups_parent_id_users_id_fkey",
+        "n|fk|public.authorized_pickups.authorized_pickups_parent_id_users_id_fkey",
+        "e|fk|public.authorized_pickups.authorized_pickups_parent_id_users_id_fkey",
+        "n|con|public.authorized_pickups.authorized_pickups_parent_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.parent_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|fk|public.authorized_pickups.authorized_pickups_center_id_centers_id_fkey",
+        "n|fk|public.authorized_pickups.authorized_pickups_center_id_centers_id_fkey",
+        "e|fk|public.authorized_pickups.authorized_pickups_center_id_centers_id_fkey",
+        "n|con|public.authorized_pickups.authorized_pickups_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|fk|public.authorized_pickups.authorized_pickups_revoked_by_users_id_fkey",
+        "n|fk|public.authorized_pickups.authorized_pickups_revoked_by_users_id_fkey",
+        "e|fk|public.authorized_pickups.authorized_pickups_revoked_by_users_id_fkey",
+        "n|con|public.authorized_pickups.authorized_pickups_revoked_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.revoked_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|fk|public.authorized_pickups.authorized_pickups_created_by_users_id_fkey",
+        "n|fk|public.authorized_pickups.authorized_pickups_created_by_users_id_fkey",
+        "e|fk|public.authorized_pickups.authorized_pickups_created_by_users_id_fkey",
+        "n|con|public.authorized_pickups.authorized_pickups_created_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.created_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|fk|public.authorized_pickups.authorized_pickups_updated_by_users_id_fkey",
+        "n|fk|public.authorized_pickups.authorized_pickups_updated_by_users_id_fkey",
+        "e|fk|public.authorized_pickups.authorized_pickups_updated_by_users_id_fkey",
+        "n|con|public.authorized_pickups.authorized_pickups_updated_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.updated_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_operation_idempotency"
+      ],
+      "writes": [
+        "s|fk|public.booking_operation_idempotency.booking_operation_idempotency_actor_id_users_id_fkey",
+        "n|fk|public.booking_operation_idempotency.booking_operation_idempotency_actor_id_users_id_fkey",
+        "e|fk|public.booking_operation_idempotency.booking_operation_idempotency_actor_id_users_id_fkey",
+        "n|con|public.booking_operation_idempotency.booking_operation_idempotency_actor_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.booking_operation_idempotency.actor_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "notifications"
+      ],
+      "writes": [
+        "s|fk|public.notifications.notifications_ZJwhXrysC3JI_fkey",
+        "n|fk|public.notifications.notifications_ZJwhXrysC3JI_fkey",
+        "e|fk|public.notifications.notifications_ZJwhXrysC3JI_fkey",
+        "n|con|public.notifications.notifications_ZJwhXrysC3JI_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.notifications",
+        "n|sch|public",
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.notifications.source_outbox_id",
+        "n|col|public.booking_notification_outbox.id",
+        "e|uniqueness|public.booking_notification_outbox.id"
+      ]
+    },
+    {
+      "statementType": "recreate_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_booking_id_bookings_id_fkey",
+        "n|fk|public.attendance_events.attendance_events_booking_id_bookings_id_fkey",
+        "e|fk|public.attendance_events.attendance_events_booking_id_bookings_id_fkey",
+        "n|con|public.attendance_events.attendance_events_booking_id_bookings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.attendance_events.booking_id",
+        "n|col|public.bookings.id",
+        "e|uniqueness|public.bookings.id"
+      ],
+      "sqlHash": "99e937701ba4cfe7"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_notification_outbox"
+      ],
+      "writes": [
+        "s|ck|public.booking_notification_outbox.booking_notif_in_app_status_valid",
+        "n|ck|public.booking_notification_outbox.booking_notif_in_app_status_valid",
+        "e|ck|public.booking_notification_outbox.booking_notif_in_app_status_valid",
+        "n|con|public.booking_notification_outbox.booking_notif_in_app_status_valid"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.in_app_status"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_notification_outbox"
+      ],
+      "writes": [
+        "s|ck|public.booking_notification_outbox.booking_notif_email_status_valid",
+        "n|ck|public.booking_notification_outbox.booking_notif_email_status_valid",
+        "e|ck|public.booking_notification_outbox.booking_notif_email_status_valid",
+        "n|con|public.booking_notification_outbox.booking_notif_email_status_valid"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.email_status"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_notification_outbox"
+      ],
+      "writes": [
+        "s|ck|public.booking_notification_outbox.booking_notif_max_attempts_pos",
+        "n|ck|public.booking_notification_outbox.booking_notif_max_attempts_pos",
+        "e|ck|public.booking_notification_outbox.booking_notif_max_attempts_pos",
+        "n|con|public.booking_notification_outbox.booking_notif_max_attempts_pos"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.max_attempts"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_booking_policies"
+      ],
+      "writes": [
+        "s|ck|public.center_booking_policies.center_policy_staffing_mode_valid",
+        "n|ck|public.center_booking_policies.center_policy_staffing_mode_valid",
+        "e|ck|public.center_booking_policies.center_policy_staffing_mode_valid",
+        "n|con|public.center_booking_policies.center_policy_staffing_mode_valid"
+      ],
+      "reads": [
+        "n|tbl|public.center_booking_policies",
+        "n|sch|public",
+        "n|col|public.center_booking_policies.staffing_assignment_mode"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "children"
+      ],
+      "writes": [
+        "s|ck|public.children.children_age_months_bounds",
+        "n|ck|public.children.children_age_months_bounds",
+        "e|ck|public.children.children_age_months_bounds",
+        "n|con|public.children.children_age_months_bounds"
+      ],
+      "reads": [
+        "n|tbl|public.children",
+        "n|sch|public",
+        "n|col|public.children.age_months"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "children"
+      ],
+      "writes": [
+        "s|ck|public.children.children_age_verif_source_valid",
+        "n|ck|public.children.children_age_verif_source_valid",
+        "e|ck|public.children.children_age_verif_source_valid",
+        "n|con|public.children.children_age_verif_source_valid"
+      ],
+      "reads": [
+        "n|tbl|public.children",
+        "n|sch|public",
+        "n|col|public.children.age_verification_source"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_notification_outbox"
+      ],
+      "writes": [
+        "s|ck|public.booking_notification_outbox.booking_notif_outbox_status_valid"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.status",
+        "e|col|public.booking_notification_outbox.status"
+      ],
+      "sqlHash": "bad21e9057aafd77"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "authorized_pickups",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "booking_operation_idempotency",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "authorized_pickup_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "override_approved_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "override_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "child_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "parent_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "pickup_person_name",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "relationship",
+        "type": "varchar(100)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "contact_phone",
+        "type": "varchar(50)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "verification_method",
+        "type": "varchar(60)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'GOVERNMENT_ID'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "pin_hash",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorization_status",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'PENDING_GUARDIAN'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorization_source",
+        "type": "varchar(60)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'GUARDIAN_CHALLENGE_OTP'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_challenge_hash",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_challenge_expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_confirmed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "effective_from",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "revoked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "revoked_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "revoked_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "created_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "updated_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "in_app_status",
+        "type": "varchar(30)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'PENDING'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "in_app_delivered_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "email_status",
+        "type": "varchar(30)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'PENDING'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "email_attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "max_attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "5",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "next_attempt_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "claimed_by_worker_id",
+        "type": "varchar(120)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "claimed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "lease_expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "actor_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "actor_scope",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'ADMIN'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "operation",
+        "type": "varchar(60)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "target_resource_id",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "idempotency_key",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "request_fingerprint",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "status",
+        "type": "varchar(30)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'COMPLETED'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "result_resource_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "response_status_code",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "response_snapshot",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "completed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "staffing_assignment_mode",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'ROSTER_RATIO_WITH_OPTIONAL_NAMED'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "children",
+        "name": "date_of_birth",
+        "type": "varchar(10)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "children",
+        "name": "age_verified_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "children",
+        "name": "age_verification_source",
+        "type": "varchar(60)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "source_outbox_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_child_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "child_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "authorization_status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_parent_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "parent_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_center_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_outbox_claim_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "next_attempt_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "lease_expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_op_idemp_actor_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "actor_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_op_idemp_expires_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_op_idemp_resource_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "operation",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "target_resource_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "notifications_source_outbox_unique_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "source_outbox_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_Z26g26PlEGvs_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "authorized_pickup_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "authorized_pickups",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_override_approved_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "override_approved_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_child_id_children_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "child_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "children",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_parent_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "parent_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_revoked_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "revoked_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_created_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_updated_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "updated_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_operation_idempotency_actor_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "actor_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "notifications",
+        "name": "notifications_ZJwhXrysC3JI_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "source_outbox_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "booking_notification_outbox",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_operation_idempotency_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_status_valid",
+        "value": "\"authorization_status\" IN ('PENDING_GUARDIAN', 'ACTIVE', 'REVOKED', 'EXPIRED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_method_valid",
+        "value": "\"verification_method\" IN ('GOVERNMENT_ID', 'GUARDIAN_PIN', 'AUTHORIZED_PICKUP_LIST')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_source_valid",
+        "value": "\"authorization_source\" IN ('AUTHENTICATED_GUARDIAN', 'GUARDIAN_CHALLENGE_OTP')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_window_valid",
+        "value": "\"expires_at\" IS NULL OR \"expires_at\" > \"effective_from\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_in_app_status_valid",
+        "value": "\"in_app_status\" IN ('PENDING', 'DELIVERED', 'SKIPPED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_email_status_valid",
+        "value": "\"email_status\" IN ('PENDING', 'SENT', 'SKIPPED_UNCONFIGURED', 'SKIPPED_NO_RECIPIENT', 'RETRY_SCHEDULED', 'PERMANENTLY_FAILED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_max_attempts_pos",
+        "value": "\"max_attempts\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_op_idemp_status_valid",
+        "value": "\"status\" IN ('IN_PROGRESS', 'COMPLETED', 'FAILED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_policy_staffing_mode_valid",
+        "value": "\"staffing_assignment_mode\" IN ('NAMED_SHIFT_REQUIRED', 'ROSTER_RATIO_WITH_OPTIONAL_NAMED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "children",
+        "name": "children_age_months_bounds",
+        "value": "\"age_months\" >= 0 AND \"age_months\" <= 240",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "children",
+        "name": "children_age_verif_source_valid",
+        "value": "\"age_verification_source\" IS NULL OR \"age_verification_source\" IN ('GUARDIAN_ATTESTED', 'ADMIN_VERIFIED', 'DOCUMENT_VERIFIED', 'UNVERIFIED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "fks\u0000[\"public\",\"attendance_events\",\"attendance_events_booking_id_bookings_id_fkey\"]",
+      "set": {
+        "onDelete": "RESTRICT"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"booking_notification_outbox\",\"booking_notif_outbox_status_valid\"]",
+      "set": {
+        "value": "\"status\" IN ('PENDING', 'PROCESSING', 'DELIVERED', 'RETRY_SCHEDULED', 'FAILED', 'PERMANENTLY_FAILED')"
+      }
+    }
+  ]
+}

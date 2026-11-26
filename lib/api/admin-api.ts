@@ -943,7 +943,22 @@ export interface AdminBookingDetail {
     displayInitial: string;
     ageGroup: string;
     ageMonths: number;
+    hasDateOfBirth?: boolean;
+    ageVerificationSource?: string | null;
   } | null;
+  ageEligibility?: {
+    eligible: boolean;
+    reliableForConfirmation: boolean;
+    calculatedAgeMonthsAtStart: number | null;
+    calculatedAgeMonthsAtEnd: number | null;
+    ageCalculationBasis: string;
+    matchedAgeGroup: string | null;
+    crossedAgeGroupThreshold: boolean;
+    reasons: string[];
+    warnings: string[];
+  } | null;
+  authorizedPickups?: AdminAuthorizedPickupItem[];
+  notifications?: AdminNotificationOutboxItem[];
   center: {
     id: string;
     name: string;
@@ -970,6 +985,7 @@ export interface AdminBookingDetail {
   assignedCaregivers?: Array<{
     assignmentId: string;
     caregiverId: string;
+    shiftId?: string | null;
     fullName: string;
     roleTitle: string;
     verificationStatus: string;
@@ -1513,6 +1529,173 @@ export const caregiverScheduling = {
   },
 };
 
+export interface AdminAuthorizedPickupItem {
+  id: string;
+  childId: string;
+  parentId: string;
+  centerId: string | null;
+  pickupPersonName: string;
+  relationship: string;
+  maskedContactPhone: string | null;
+  verificationMethod: string;
+  hasGuardianPin: boolean;
+  authorizationStatus: "PENDING_GUARDIAN" | "ACTIVE" | "REVOKED" | "EXPIRED" | string;
+  effectiveStatus: "PENDING_GUARDIAN" | "ACTIVE" | "REVOKED" | "EXPIRED" | string;
+  authorizationSource: string;
+  guardianConfirmedAt: string | null;
+  effectiveFrom: string;
+  expiresAt: string | null;
+  isExpired: boolean;
+  revokedAt: string | null;
+  revokedReason: string | null;
+  createdAt: string;
+}
+
+export interface AdminNotificationOutboxItem {
+  id: string;
+  bookingId: string;
+  eventType: string;
+  status: string;
+  inAppStatus: string;
+  inAppDeliveredAt: string | null;
+  emailStatus: string;
+  maskedRecipientEmail: string | null;
+  attempts: number;
+  emailAttempts: number;
+  maxAttempts: number;
+  retryEligible: boolean;
+  nextAttemptAt: string;
+  lastError: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface HistoricalBookingReconciliationReport {
+  generatedAt: string;
+  readOnly: true;
+  totalExistingBookings: number;
+  historicalBookingsPreservedWithoutFabricatedAllocations: number;
+  futureActiveBookingsMissingAllocationCount: number;
+  safeToBackfillCount: number;
+  conflictingOrInvalidCount: number;
+  diagnostics: {
+    futureConfirmedWithoutAllocationsIds: string[];
+    checkedInWithoutAllocationsIds: string[];
+    duplicateActiveAllocationsBookingIds: string[];
+    invalidTimeIntervalIds: string[];
+    centersMissingAgeGroupRules: Array<{ centerId: string; name: string }>;
+    missingCaregiverCoverageBookingIds: string[];
+    potentialCapacityConflictBookingIds: string[];
+    orphanedAssignmentIds: string[];
+    allocationStatusMismatchBookingIds: string[];
+    manualReviewRequiredBookingIds: string[];
+  };
+  proposedPlan: Array<{
+    bookingId: string;
+    bookingReference: string;
+    centerId: string;
+    status: string;
+    action: string;
+    safeToExecuteAutomatically: boolean;
+    proposedAgeGroup: string | null;
+    details: string;
+    blockingReasons: string[];
+  }>;
+  remediationGuidance: string[];
+}
+
+export const pickupAuthorizations = {
+  async listForChild(childId: string) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<{
+        childId: string;
+        registeredParent: {
+          id: string;
+          name: string;
+          status: string;
+        } | null;
+        pickups: AdminAuthorizedPickupItem[];
+      }>
+    >(`/admin/children/${childId}/authorized-pickups`);
+    return data.data;
+  },
+
+  async createForChild(
+    childId: string,
+    payload: {
+      centerId?: string | null;
+      pickupPersonName: string;
+      relationship: string;
+      contactPhone?: string | null;
+      verificationMethod?:
+        | "GOVERNMENT_ID"
+        | "GUARDIAN_PIN"
+        | "AUTHORIZED_PICKUP_LIST";
+      guardianPin?: string | null;
+      effectiveFrom?: string;
+      expiresAt?: string | null;
+    }
+  ) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<{
+        pickup: AdminAuthorizedPickupItem;
+        guardianConfirmationRequired: boolean;
+        challengeExpiresInSeconds: number | null;
+      }>
+    >(`/admin/children/${childId}/authorized-pickups`, payload);
+    return data.data;
+  },
+
+  async confirmGuardian(
+    pickupId: string,
+    payload: { guardianVerificationCode: string }
+  ) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<AdminAuthorizedPickupItem>
+    >(`/admin/authorized-pickups/${pickupId}/confirm-guardian`, payload);
+    return data.data;
+  },
+
+  async revoke(pickupId: string, payload: { reason: string }) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<AdminAuthorizedPickupItem>
+    >(`/admin/authorized-pickups/${pickupId}/revoke`, payload);
+    return data.data;
+  },
+};
+
+export const childEligibility = {
+  async check(
+    childId: string,
+    params: { centerId: string; startTime?: string; endTime?: string }
+  ) {
+    const { data } = await adminAxiosClient.get<ApiSuccessResponse<unknown>>(
+      `/admin/children/${childId}/eligibility`,
+      { params }
+    );
+    return data.data;
+  },
+
+  async updateAgeVerification(
+    childId: string,
+    payload: {
+      dateOfBirth?: string | null;
+      ageMonths?: number;
+      ageVerificationSource:
+        | "PARENT_DECLARED"
+        | "DOCUMENT_VERIFIED"
+        | "ADMIN_VERIFIED";
+      reason: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.patch<ApiSuccessResponse<unknown>>(
+      `/admin/children/${childId}/age-verification`,
+      payload
+    );
+    return data.data;
+  },
+};
+
 export const attendance = {
   async checkIn(
     bookingId: string,
@@ -1550,6 +1733,14 @@ export const attendance = {
         | "AUTHORIZED_PICKUP_LIST"
         | "ADMIN_VERIFIED_OVERRIDE";
       pickupVerified: boolean;
+      authorizedPickupId?: string | null;
+      guardianPin?: string;
+      emergencyOverride?: {
+        reason: string;
+        secondApproverAdminId: string;
+        identityDocumentVerified: boolean;
+        identityVerificationNotes: string;
+      };
       notes?: string;
       idempotencyKey?: string;
     }
@@ -1740,6 +1931,88 @@ export const bookings = {
     const { data } = await adminAxiosClient.patch<
       ApiSuccessResponse<AdminBookingDetail>
     >(`/admin/bookings/${id}/status`, payload);
+    return data.data;
+  },
+
+  async listNotificationOutbox(params?: {
+    bookingId?: string;
+    status?: string;
+    limit?: number;
+  }) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<AdminNotificationOutboxItem[]>
+    >("/admin/bookings/notifications/outbox", { params });
+    return data.data;
+  },
+
+  async processNotificationOutbox(payload?: {
+    batchSize?: number;
+    workerId?: string;
+  }) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<{
+        workerId: string;
+        claimed: number;
+        delivered: number;
+        retryScheduled: number;
+        permanentlyFailed: number;
+      }>
+    >("/admin/bookings/notifications/outbox/process", payload ?? {});
+    return data.data;
+  },
+
+  async retryNotificationOutboxItem(
+    outboxId: string,
+    payload?: { reason?: string }
+  ) {
+    const { data } = await adminAxiosClient.post<ApiSuccessResponse<unknown>>(
+      `/admin/bookings/notifications/outbox/${outboxId}/retry`,
+      payload ?? {}
+    );
+    return data.data;
+  },
+
+  async cleanupExpiredHolds(payload?: {
+    centerId?: string;
+    batchSize?: number;
+    dryRun?: boolean;
+  }) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<{
+        dryRun: boolean;
+        scannedExpiredHolds: number;
+        expiredAllocationIds: string[];
+        preservedBookingIds: string[];
+        cleanedAt: string;
+      }>
+    >("/admin/bookings/maintenance/cleanup-holds", payload ?? {});
+    return data.data;
+  },
+
+  async getReconciliationReport() {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<HistoricalBookingReconciliationReport>
+    >("/admin/bookings/diagnostics/reconciliation-report");
+    return data.data;
+  },
+
+  async executeReconciliation(payload: {
+    dryRun?: boolean;
+    confirmOperatorAuthorization?: boolean;
+    reason: string;
+  }) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<{
+        dryRun: boolean;
+        executedAt: string;
+        plannedActionsCount: number;
+        manualReviewCount: number;
+        appliedAllocationsCreated: number;
+        appliedAllocationsSynced: number;
+        appliedDuplicatesReleased: number;
+        appliedOrphanAssignmentsReleased: number;
+      }>
+    >("/admin/bookings/diagnostics/reconcile", payload);
     return data.data;
   },
 };
