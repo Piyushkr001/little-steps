@@ -1,3 +1,4 @@
+
 name: Little Steps CI — Security, Storage, Booking Engine & PostgreSQL Transactions
 
 on:
@@ -47,6 +48,11 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      # FIX: Generate Next.js global and route types
+      # before running the TypeScript compiler.
+      - name: Generate Next.js types
+        run: ./node_modules/.bin/next typegen
 
       - name: TypeScript type check
         run: ./node_modules/.bin/tsc --noEmit
