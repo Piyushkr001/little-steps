@@ -1,9 +1,13 @@
 import type {
   AccountStatus,
   ApiSuccessResponse,
+  AttendanceEventType,
   AuthenticatedAdmin,
+  AvailabilityExceptionType,
   BookingStatus,
+  CaregiverShiftStatus,
   CaregiverVerificationStatus,
+  CareType,
   CenterListingStatus,
   DashboardActivity,
   DashboardAnalytics,
@@ -747,9 +751,12 @@ export interface AdminCenterListItem {
   ageGroupsSupported: string[];
   operatingHours: Record<
     string,
-    { open: string; close: string; is24Hours?: boolean }
+    { open: string; close: string; is24Hours?: boolean; closed?: boolean }
   >;
+  timezone?: string | null;
   is24x7: boolean;
+  overnightEnabled?: boolean;
+  currency?: string | null;
   approvedCapacity: number;
   currentOccupancy: number;
   hourlyRate: string;
@@ -845,19 +852,43 @@ export const centers = {
 };
 
 // ==========================================
-// 7. bookings module
+// 7. bookings, availability, capacity, caregiverScheduling & attendance modules
 // ==========================================
+export interface BookingPriceBreakdown {
+  policyVersion: number;
+  currency: string;
+  careType: CareType;
+  billableMinutes: number;
+  billedUnits: number;
+  unitLabel: string;
+  unitRate: string;
+  subtotal: string;
+  minimumCharge: string;
+  minimumChargeApplied: boolean;
+  totalAmount: string;
+  lineItems: Array<{
+    code: string;
+    label: string;
+    quantity: number;
+    unitPrice: string;
+    amount: string;
+  }>;
+  quotedAt: string;
+}
+
 export interface AdminBookingListItem {
   id: string;
   bookingReference: string;
   parentId: string;
   parentName: string;
   parentEmail: string;
+  childId?: string;
   childAgeGroup: string;
   providerId: string;
   providerName: string;
   centerId: string;
   centerName: string;
+  centerTimezone?: string | null;
   centerCapacity: number;
   centerOccupancy: number;
   capacityWarning: boolean;
@@ -866,9 +897,14 @@ export interface AdminBookingListItem {
   startTime: string;
   endTime: string;
   totalAmount: string;
+  currency?: string | null;
   paymentStatus: string;
   hasConflict: boolean;
+  staffingFlagged?: boolean;
+  staffingFlagReason?: string | null;
   cancellationReason: string | null;
+  checkedInAt?: string | null;
+  checkedOutAt?: string | null;
   disputesCount: number;
   allowedTransitions: string[];
   createdAt: string;
@@ -879,12 +915,21 @@ export interface AdminBookingDetail {
   bookingReference: string;
   status: BookingStatus;
   careType: string;
+  ageGroup?: string | null;
   startTime: string;
   endTime: string;
   totalAmount: string;
+  currency?: string | null;
+  pricingSnapshot?: BookingPriceBreakdown | null;
   paymentStatus: string;
   hasConflict: boolean;
+  staffingFlagged?: boolean;
+  staffingFlagReason?: string | null;
   cancellationReason: string | null;
+  cancelledAt?: string | null;
+  expiredAt?: string | null;
+  checkedInAt?: string | null;
+  checkedOutAt?: string | null;
   notes: string | null;
   allowedTransitions: string[];
   parent: {
@@ -903,6 +948,7 @@ export interface AdminBookingDetail {
     id: string;
     name: string;
     city: string;
+    timezone?: string | null;
     approvedCapacity: number;
     currentOccupancy: number;
   } | null;
@@ -910,6 +956,42 @@ export interface AdminBookingDetail {
     id: string;
     organizationName: string;
   } | null;
+  allocations?: Array<{
+    id: string;
+    ageGroup: string;
+    allocationStart: string;
+    allocationEnd: string;
+    capacityUnits: number;
+    status: string;
+    holdExpiresAt: string | null;
+    releasedAt: string | null;
+    releaseReason: string | null;
+  }>;
+  assignedCaregivers?: Array<{
+    assignmentId: string;
+    caregiverId: string;
+    fullName: string;
+    roleTitle: string;
+    verificationStatus: string;
+    assignedStart: string;
+    assignedEnd: string;
+    status: string;
+  }>;
+  attendanceEvents?: Array<{
+    id: string;
+    eventType: AttendanceEventType | string;
+    eventTimestamp: string;
+    performedByName: string;
+    performedByRole: string;
+    authorizedGuardianName: string | null;
+    authorizedGuardianRelationship: string | null;
+    pickupVerificationMethod: string | null;
+    pickupVerified: boolean;
+    notes: string | null;
+    correctsEventId: string | null;
+    correctionMetadata: Record<string, unknown> | null;
+    createdAt: string;
+  }>;
   history: Array<{
     id: string;
     fromStatus: BookingStatus | null;
@@ -929,16 +1011,634 @@ export interface AdminBookingDetail {
   }>;
 }
 
+export interface CenterAvailabilityResponse {
+  centerId: string;
+  centerName: string;
+  timezone: string | null;
+  requestedInterval: {
+    startTime: string;
+    endTime: string;
+    durationMinutes: number;
+  };
+  careType: CareType;
+  ageGroup: string;
+  childrenCount: number;
+  available: boolean;
+  remainingEligibleCapacity: number;
+  centerCapacity: {
+    approvedCapacity: number;
+    effectiveCapacity: number;
+    peakAllocated: number;
+    remainingCapacity: number;
+  };
+  ageGroupCapacity: {
+    maxCapacity: number | null;
+    peakAllocated: number;
+    remainingCapacity: number;
+    caregiverRatio: string | null;
+  };
+  staffingCoverage: {
+    sufficient: boolean;
+    eligibleCaregiversOnDuty: number;
+    requiredCaregivers: number;
+    remainingSupervisionSlots: number;
+  };
+  restrictions: {
+    overnightEnabled: boolean;
+    overnightSafetyPolicyVerified: boolean;
+    activeExceptions: Array<{
+      exceptionType: string;
+      startTime: string;
+      endTime: string;
+      reason: string;
+    }>;
+  };
+  quotePreview: BookingPriceBreakdown | null;
+  unavailabilityReasons: string[];
+  configurationWarnings: string[];
+  transactionalRevalidationRequired: true;
+  calculatedAt: string;
+}
+
+export interface CenterCapacityUtilizationResponse {
+  centerId: string;
+  centerName: string;
+  timezone: string | null;
+  interval: { startTime: string; endTime: string };
+  approvedCapacity: number;
+  effectiveCenterCapacity: number;
+  peakReservedUnits: number;
+  remainingReservedCapacity: number;
+  reservedUtilizationPercent: number;
+  physicallyPresentCount: number;
+  activeExceptionsCount: number;
+  ageGroupBreakdown: Array<{
+    ageGroup: string;
+    maxChildren: number;
+    effectiveLimit: number;
+    peakAllocated: number;
+    remainingCapacity: number;
+    utilizationPercent: number;
+    caregiverRatio: string;
+  }>;
+  calculatedAt: string;
+}
+
+export interface CenterAvailabilityExceptionItem {
+  id: string;
+  centerId: string;
+  startTime: string;
+  endTime: string;
+  exceptionType: AvailabilityExceptionType;
+  reason: string;
+  reducedCapacity: number | null;
+  specialOpenTime: string | null;
+  specialCloseTime: string | null;
+  blocksOvernight: boolean;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface CenterCaregiverCoverageResponse {
+  centerId: string;
+  centerName: string;
+  timezone: string | null;
+  interval: { startTime: string; endTime: string };
+  eligibleCaregiversScheduledCount: number;
+  roster: Array<{
+    caregiverId: string;
+    fullName: string;
+    roleTitle: string;
+    backgroundCheckStatus: string;
+    isActive: boolean;
+    verificationExpiresAt: string | null;
+    eligibleForInterval: boolean;
+    ineligibilityReasons: string[];
+    shifts: Array<{
+      id: string;
+      shiftStart: string;
+      shiftEnd: string;
+      status: CaregiverShiftStatus | string;
+      supportedAgeGroups: string[];
+      maxConcurrentChildren: number;
+      breaks: Array<{ start: string; end: string; reason?: string }>;
+    }>;
+    activeAssignmentsCount: number;
+  }>;
+  staffingFlaggedBookings: Array<{
+    id: string;
+    bookingReference: string;
+    status: BookingStatus;
+    startTime: string;
+    endTime: string;
+    staffingFlagReason: string | null;
+  }>;
+}
+
+export interface CenterAttendanceSummaryResponse {
+  centerId: string;
+  centerName: string;
+  timezone: string | null;
+  approvedCapacity: number;
+  physicalOccupancy: number;
+  overdueCheckoutsCount: number;
+  expectedArrivalsCount: number;
+  expectedArrivals: CenterAttendanceBookingItem[];
+  checkedIn: CenterAttendanceBookingItem[];
+  overdueCheckouts: CenterAttendanceBookingItem[];
+  completedCheckouts: CenterAttendanceBookingItem[];
+  noShows: CenterAttendanceBookingItem[];
+  latePickups: Array<{
+    id: string;
+    bookingId: string;
+    eventTimestamp: string;
+    authorizedGuardianName: string | null;
+    notes: string | null;
+  }>;
+  corrections: Array<{
+    id: string;
+    bookingId: string;
+    eventTimestamp: string;
+    correctsEventId: string | null;
+    correctionMetadata: Record<string, unknown> | null;
+    notes: string | null;
+  }>;
+  calculatedAt: string;
+}
+
+export interface CenterAttendanceBookingItem {
+  bookingId: string;
+  bookingReference: string;
+  status: BookingStatus;
+  careType: string;
+  ageGroup: string;
+  childInitial: string;
+  parentName: string;
+  startTime: string;
+  endTime: string;
+  checkedInAt: string | null;
+  checkedOutAt: string | null;
+  overdueCheckout: boolean;
+  noShowEligible: boolean;
+}
+
+export const availability = {
+  async checkCenter(
+    centerId: string,
+    params: {
+      startTime: string;
+      endTime: string;
+      careType: CareType;
+      ageGroup: string;
+      childrenCount?: number;
+    }
+  ) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<CenterAvailabilityResponse>
+    >(`/admin/availability/centers/${centerId}`, { params });
+    return data.data;
+  },
+
+  async getSlots(
+    centerId: string,
+    params: {
+      date: string;
+      days?: number;
+      careType: CareType;
+      ageGroup: string;
+      slotDurationMinutes?: number;
+      childrenCount?: number;
+    }
+  ) {
+    const { data } = await adminAxiosClient.get<ApiSuccessResponse<unknown>>(
+      `/admin/availability/centers/${centerId}/slots`,
+      { params }
+    );
+    return data.data;
+  },
+
+  async getCapacity(
+    centerId: string,
+    params?: { startTime?: string; endTime?: string }
+  ) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<CenterCapacityUtilizationResponse>
+    >(`/admin/availability/centers/${centerId}/capacity`, { params });
+    return data.data;
+  },
+};
+
+export const centerCapacity = {
+  async getRules(centerId: string) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<{
+        centerId: string;
+        centerName: string;
+        approvedCapacity: number;
+        rules: Array<{
+          id: string;
+          ageGroup: string;
+          maxChildren: number;
+          caregiverRatio: string;
+          staffCount: number | null;
+          childrenPerStaff: number | null;
+          isActive: boolean;
+        }>;
+      }>
+    >(`/admin/centers/${centerId}/capacity-rules`);
+    return data.data;
+  },
+
+  async updateRules(
+    centerId: string,
+    payload: {
+      rules: Array<{
+        ageGroup: string;
+        maxChildren: number;
+        caregiverRatio: string;
+        staffCount?: number;
+        childrenPerStaff?: number;
+        isActive?: boolean;
+      }>;
+      reason: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.patch<ApiSuccessResponse<unknown>>(
+      `/admin/centers/${centerId}/capacity-rules`,
+      payload
+    );
+    return data.data;
+  },
+
+  async getUtilization(
+    centerId: string,
+    params?: { startTime?: string; endTime?: string }
+  ) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<CenterCapacityUtilizationResponse>
+    >(`/admin/centers/${centerId}/capacity-utilization`, { params });
+    return data.data;
+  },
+
+  async getAvailabilityRules(centerId: string) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<{
+        centerId: string;
+        centerName: string;
+        timezone: string | null;
+        overnightEnabled: boolean;
+        rules: Array<{
+          id: string;
+          dayOfWeek: number;
+          openTime: string;
+          closeTime: string;
+          isClosed: boolean;
+          supportsOvernight: boolean;
+          supportedCareTypes: string[];
+          minDurationMinutes: number | null;
+          maxDurationMinutes: number | null;
+          fullDayStartTime: string | null;
+          fullDayEndTime: string | null;
+          overnightStartTime: string | null;
+          overnightEndTime: string | null;
+          bookingCutoffMinutes: number;
+        }>;
+      }>
+    >(`/admin/centers/${centerId}/availability-rules`);
+    return data.data;
+  },
+
+  async updateAvailabilityRules(
+    centerId: string,
+    payload: {
+      timezone?: string;
+      overnightEnabled?: boolean;
+      rules: Array<{
+        dayOfWeek: number;
+        openTime: string;
+        closeTime: string;
+        isClosed?: boolean;
+        supportsOvernight?: boolean;
+        supportedCareTypes: CareType[];
+        minDurationMinutes?: number | null;
+        maxDurationMinutes?: number | null;
+        fullDayStartTime?: string | null;
+        fullDayEndTime?: string | null;
+        overnightStartTime?: string | null;
+        overnightEndTime?: string | null;
+        bookingCutoffMinutes?: number;
+      }>;
+      reason: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.patch<ApiSuccessResponse<unknown>>(
+      `/admin/centers/${centerId}/availability-rules`,
+      payload
+    );
+    return data.data;
+  },
+
+  async listExceptions(
+    centerId: string,
+    params?: { startTime?: string; endTime?: string }
+  ) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<CenterAvailabilityExceptionItem[]>
+    >(`/admin/centers/${centerId}/availability-exceptions`, { params });
+    return data.data;
+  },
+
+  async createException(
+    centerId: string,
+    payload: {
+      startTime: string;
+      endTime: string;
+      exceptionType: AvailabilityExceptionType;
+      reason: string;
+      reducedCapacity?: number | null;
+      specialOpenTime?: string | null;
+      specialCloseTime?: string | null;
+      blocksOvernight?: boolean;
+    }
+  ) {
+    const { data } = await adminAxiosClient.post<ApiSuccessResponse<unknown>>(
+      `/admin/centers/${centerId}/availability-exceptions`,
+      payload
+    );
+    return data.data;
+  },
+
+  async getBookingPolicy(centerId: string) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<{
+        center: {
+          id: string;
+          name: string;
+          timezone: string | null;
+          overnightEnabled: boolean;
+          currency: string | null;
+        };
+        policy: {
+          id: string;
+          policyVersion: number;
+          currency: string;
+          hourlyRate: string | null;
+          fullDayRate: string | null;
+          overnightRate: string | null;
+          minimumCharge: string;
+          roundingIncrementMinutes: number;
+          fullDayWindowStart: string | null;
+          fullDayWindowEnd: string | null;
+          overnightWindowStart: string | null;
+          overnightWindowEnd: string | null;
+          checkInEarlyGraceMinutes: number;
+          checkInLateGraceMinutes: number;
+          checkOutGraceMinutes: number;
+          noShowCutoffMinutes: number;
+          cancellationCutoffMinutes: number;
+          modificationCutoffMinutes: number;
+          overnightSafetyPolicyVerified: boolean;
+          cancellationPolicyText: string | null;
+        } | null;
+      }>
+    >(`/admin/centers/${centerId}/booking-policy`);
+    return data.data;
+  },
+
+  async updateBookingPolicy(
+    centerId: string,
+    payload: {
+      currency: string;
+      hourlyRate?: string | null;
+      fullDayRate?: string | null;
+      overnightRate?: string | null;
+      minimumCharge?: string;
+      roundingIncrementMinutes?: number;
+      fullDayWindowStart?: string | null;
+      fullDayWindowEnd?: string | null;
+      overnightWindowStart?: string | null;
+      overnightWindowEnd?: string | null;
+      overnightSafetyPolicyVerified?: boolean;
+      cancellationCutoffMinutes?: number;
+      modificationCutoffMinutes?: number;
+      cancellationPolicyText?: string | null;
+      reason: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.patch<ApiSuccessResponse<unknown>>(
+      `/admin/centers/${centerId}/booking-policy`,
+      payload
+    );
+    return data.data;
+  },
+};
+
+export const caregiverScheduling = {
+  async getCenterCoverage(
+    centerId: string,
+    params?: { startTime?: string; endTime?: string }
+  ) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<CenterCaregiverCoverageResponse>
+    >(`/admin/centers/${centerId}/caregiver-coverage`, { params });
+    return data.data;
+  },
+
+  async listShifts(
+    caregiverId: string,
+    params?: { startTime?: string; endTime?: string }
+  ) {
+    const { data } = await adminAxiosClient.get<ApiSuccessResponse<unknown>>(
+      `/admin/caregivers/${caregiverId}/shifts`,
+      { params }
+    );
+    return data.data;
+  },
+
+  async createShift(
+    caregiverId: string,
+    payload: {
+      centerId?: string;
+      shiftStart: string;
+      shiftEnd: string;
+      supportedAgeGroups: string[];
+      maxConcurrentChildren: number;
+      breaks?: Array<{ start: string; end: string; reason?: string }>;
+      notes?: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.post<ApiSuccessResponse<unknown>>(
+      `/admin/caregivers/${caregiverId}/shifts`,
+      payload
+    );
+    return data.data;
+  },
+
+  async updateShift(
+    shiftId: string,
+    payload: {
+      shiftStart?: string;
+      shiftEnd?: string;
+      status?: CaregiverShiftStatus;
+      supportedAgeGroups?: string[];
+      maxConcurrentChildren?: number;
+      notes?: string;
+      reason?: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.patch<ApiSuccessResponse<unknown>>(
+      `/admin/caregiver-shifts/${shiftId}`,
+      payload
+    );
+    return data.data;
+  },
+
+  async cancelShift(shiftId: string, reason?: string) {
+    const { data } = await adminAxiosClient.delete<ApiSuccessResponse<unknown>>(
+      `/admin/caregiver-shifts/${shiftId}`,
+      { data: { reason } }
+    );
+    return data.data;
+  },
+
+  async assignToBooking(
+    bookingId: string,
+    payload: { caregiverId: string; shiftId?: string; reason?: string }
+  ) {
+    const { data } = await adminAxiosClient.post<ApiSuccessResponse<unknown>>(
+      `/admin/bookings/${bookingId}/assign-caregiver`,
+      payload
+    );
+    return data.data;
+  },
+};
+
+export const attendance = {
+  async checkIn(
+    bookingId: string,
+    payload: {
+      centerId?: string;
+      childId?: string;
+      actualTimestamp?: string;
+      authorizedGuardianName: string;
+      authorizedGuardianRelationship: string;
+      notes?: string;
+      idempotencyKey?: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.post<ApiSuccessResponse<unknown>>(
+      `/admin/bookings/${bookingId}/check-in`,
+      payload,
+      payload.idempotencyKey
+        ? { headers: { "Idempotency-Key": payload.idempotencyKey } }
+        : undefined
+    );
+    return data.data;
+  },
+
+  async checkOut(
+    bookingId: string,
+    payload: {
+      centerId?: string;
+      childId?: string;
+      actualTimestamp?: string;
+      authorizedGuardianName: string;
+      authorizedGuardianRelationship: string;
+      pickupVerificationMethod:
+        | "GOVERNMENT_ID"
+        | "GUARDIAN_PIN"
+        | "AUTHORIZED_PICKUP_LIST"
+        | "ADMIN_VERIFIED_OVERRIDE";
+      pickupVerified: boolean;
+      notes?: string;
+      idempotencyKey?: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.post<ApiSuccessResponse<unknown>>(
+      `/admin/bookings/${bookingId}/check-out`,
+      payload,
+      payload.idempotencyKey
+        ? { headers: { "Idempotency-Key": payload.idempotencyKey } }
+        : undefined
+    );
+    return data.data;
+  },
+
+  async getBookingAttendance(bookingId: string) {
+    const { data } = await adminAxiosClient.get<ApiSuccessResponse<unknown>>(
+      `/admin/bookings/${bookingId}/attendance`
+    );
+    return data.data;
+  },
+
+  async recordCorrection(
+    bookingId: string,
+    payload: {
+      correctsEventId?: string | null;
+      correctedEventType:
+        | "CHECK_IN"
+        | "CHECK_OUT"
+        | "LATE_CHECK_IN"
+        | "LATE_PICKUP"
+        | "NO_SHOW";
+      correctedTimestamp: string;
+      reason: string;
+      authorizedGuardianName?: string;
+      notes?: string;
+    }
+  ) {
+    const { data } = await adminAxiosClient.post<ApiSuccessResponse<unknown>>(
+      `/admin/bookings/${bookingId}/attendance/corrections`,
+      payload
+    );
+    return data.data;
+  },
+
+  async getCenterAttendance(centerId: string) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<CenterAttendanceSummaryResponse>
+    >(`/admin/centers/${centerId}/attendance`);
+    return data.data;
+  },
+};
+
 export const bookings = {
   async list(params?: {
     search?: string;
     status?: string;
     centerId?: string;
     providerId?: string;
+    careType?: string;
+    startDate?: string;
+    endDate?: string;
+    limit?: number;
   }) {
     const { data } = await adminAxiosClient.get<
       ApiSuccessResponse<AdminBookingListItem[]>
     >("/admin/bookings", { params });
+    return data.data;
+  },
+
+  async create(
+    payload: {
+      parentId: string;
+      childId: string;
+      centerId: string;
+      careType: CareType;
+      startTime: string;
+      endTime: string;
+      notes?: string;
+      idempotencyKey?: string;
+      createTemporaryHold?: boolean;
+      confirmImmediately?: boolean;
+      caregiverIds?: string[];
+    },
+    idempotencyKey?: string
+  ) {
+    const key = idempotencyKey ?? payload.idempotencyKey;
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<AdminBookingDetail>
+    >("/admin/bookings", payload, key ? { headers: { "Idempotency-Key": key } } : undefined);
     return data.data;
   },
 
@@ -953,6 +1653,83 @@ export const bookings = {
     const { data } = await adminAxiosClient.get<
       ApiSuccessResponse<AdminBookingDetail["history"]>
     >(`/admin/bookings/${id}/history`);
+    return data.data;
+  },
+
+  async getAllocations(id: string) {
+    const { data } = await adminAxiosClient.get<ApiSuccessResponse<unknown>>(
+      `/admin/bookings/${id}/allocations`
+    );
+    return data.data;
+  },
+
+  async getQuote(id: string) {
+    const { data } = await adminAxiosClient.get<
+      ApiSuccessResponse<{
+        bookingId: string;
+        bookingReference: string;
+        lockedSnapshot: boolean;
+        quote: BookingPriceBreakdown;
+      }>
+    >(`/admin/bookings/${id}/quote`);
+    return data.data;
+  },
+
+  async confirm(
+    id: string,
+    payload?: {
+      reason?: string;
+      caregiverIds?: string[];
+      idempotencyKey?: string;
+    }
+  ) {
+    const key = payload?.idempotencyKey;
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<AdminBookingDetail>
+    >(
+      `/admin/bookings/${id}/confirm`,
+      payload ?? {},
+      key ? { headers: { "Idempotency-Key": key } } : undefined
+    );
+    return data.data;
+  },
+
+  async reject(id: string, payload: { reason: string }) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<AdminBookingDetail>
+    >(`/admin/bookings/${id}/reject`, payload);
+    return data.data;
+  },
+
+  async cancel(
+    id: string,
+    payload: { reason: string; bypassCutoff?: boolean },
+    idempotencyKey?: string
+  ) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<AdminBookingDetail>
+    >(
+      `/admin/bookings/${id}/cancel`,
+      payload,
+      idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : undefined
+    );
+    return data.data;
+  },
+
+  async reschedule(
+    id: string,
+    payload: {
+      newStartTime: string;
+      newEndTime: string;
+      newCareType?: CareType;
+      reason: string;
+      caregiverIds?: string[];
+      bypassCutoff?: boolean;
+    }
+  ) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<AdminBookingDetail>
+    >(`/admin/bookings/${id}/reschedule`, payload);
     return data.data;
   },
 

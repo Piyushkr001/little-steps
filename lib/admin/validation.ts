@@ -338,3 +338,310 @@ export const updatePlatformSettingsSchema = z
       .min(1, "At least one setting update is required"),
   })
   .strict();
+
+// ==========================================
+// Phase 3: Availability, Booking, Scheduling & Attendance Schemas
+// ==========================================
+
+const hhmmRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const careTypeSchema = z.enum(["HOURLY", "FULL_DAY", "OVERNIGHT"]);
+
+export const availabilityQuerySchema = z
+  .object({
+    startTime: z.string().datetime("Valid ISO startTime is required"),
+    endTime: z.string().datetime("Valid ISO endTime is required"),
+    careType: careTypeSchema,
+    ageGroup: z.string().trim().min(2).max(60),
+    childrenCount: z.coerce.number().int().min(1).max(20).optional().default(1),
+    requiredCertifications: z.array(z.string().trim().min(1).max(80)).optional(),
+  })
+  .strict();
+
+export const createBookingSchema = z
+  .object({
+    parentId: z.string().uuid("Valid parentId is required"),
+    childId: z.string().uuid("Valid childId is required"),
+    centerId: z.string().uuid("Valid centerId is required"),
+    careType: careTypeSchema,
+    startTime: z.string().datetime("Valid ISO startTime is required"),
+    endTime: z.string().datetime("Valid ISO endTime is required"),
+    notes: z.string().trim().max(1000).optional(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+    createTemporaryHold: z.boolean().optional(),
+    confirmImmediately: z.boolean().optional(),
+    caregiverIds: z.array(z.string().uuid()).max(5).optional(),
+  })
+  .strict();
+
+export const confirmBookingSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(3, "Confirmation reason is required")
+      .max(500)
+      .optional(),
+    caregiverIds: z.array(z.string().uuid()).max(5).optional(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+  })
+  .strict();
+
+export const rejectBookingSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(5, "A detailed rejection reason is required")
+      .max(500),
+  })
+  .strict();
+
+export const cancelBookingSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(5, "A cancellation reason is required")
+      .max(500),
+    bypassCutoff: z.boolean().optional(),
+  })
+  .strict();
+
+export const rescheduleBookingSchema = z
+  .object({
+    newStartTime: z.string().datetime("Valid ISO newStartTime is required"),
+    newEndTime: z.string().datetime("Valid ISO newEndTime is required"),
+    newCareType: careTypeSchema.optional(),
+    reason: z
+      .string()
+      .trim()
+      .min(5, "A rescheduling reason is required")
+      .max(500),
+    caregiverIds: z.array(z.string().uuid()).max(5).optional(),
+    bypassCutoff: z.boolean().optional(),
+  })
+  .strict();
+
+const caregiverShiftBreakSchema = z
+  .object({
+    start: z.string().datetime("Valid ISO break start timestamp required"),
+    end: z.string().datetime("Valid ISO break end timestamp required"),
+    reason: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+export const createCaregiverShiftSchema = z
+  .object({
+    centerId: z.string().uuid().optional(),
+    shiftStart: z.string().datetime("Valid ISO shiftStart is required"),
+    shiftEnd: z.string().datetime("Valid ISO shiftEnd is required"),
+    supportedAgeGroups: z
+      .array(z.string().trim().min(2).max(60))
+      .min(1, "Specify at least one supported age group"),
+    maxConcurrentChildren: z.number().int().min(1).max(30),
+    breaks: z.array(caregiverShiftBreakSchema).optional().default([]),
+    notes: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export const updateCaregiverShiftSchema = z
+  .object({
+    shiftStart: z.string().datetime().optional(),
+    shiftEnd: z.string().datetime().optional(),
+    status: z
+      .enum(["SCHEDULED", "ACTIVE", "COMPLETED", "CANCELLED", "ABSENT"])
+      .optional(),
+    supportedAgeGroups: z.array(z.string().trim().min(2).max(60)).min(1).optional(),
+    maxConcurrentChildren: z.number().int().min(1).max(30).optional(),
+    breaks: z.array(caregiverShiftBreakSchema).optional(),
+    notes: z.string().trim().max(500).optional(),
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
+export const assignCaregiverSchema = z
+  .object({
+    caregiverId: z.string().uuid("Valid caregiverId is required"),
+    shiftId: z.string().uuid().optional(),
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
+export const upsertCapacityRulesSchema = z
+  .object({
+    rules: z
+      .array(
+        z
+          .object({
+            ageGroup: z.string().trim().min(2).max(60),
+            maxChildren: z.number().int().min(1).max(500),
+            caregiverRatio: z
+              .string()
+              .trim()
+              .regex(/^[1-9]\d*:[1-9]\d*$/, "Caregiver ratio must use N:M format (e.g. 1:4)"),
+            staffCount: z.number().int().min(1).max(20).optional(),
+            childrenPerStaff: z.number().int().min(1).max(50).optional(),
+            minAgeMonths: z.number().int().min(0).max(240).optional().nullable(),
+            maxAgeMonths: z.number().int().min(0).max(240).optional().nullable(),
+            isActive: z.boolean().optional().default(true),
+          })
+          .strict()
+      )
+      .min(1, "At least one capacity rule is required"),
+    reason: z.string().trim().min(5, "Audit reason required for capacity rule updates").max(500),
+  })
+  .strict();
+
+export const upsertAvailabilityRulesSchema = z
+  .object({
+    timezone: z.string().trim().min(3).max(100).optional(),
+    overnightEnabled: z.boolean().optional(),
+    rules: z
+      .array(
+        z
+          .object({
+            dayOfWeek: z.number().int().min(0).max(6),
+            openTime: z.string().regex(hhmmRegex, "openTime must be HH:MM"),
+            closeTime: z.string().regex(hhmmRegex, "closeTime must be HH:MM"),
+            isClosed: z.boolean().optional().default(false),
+            supportsOvernight: z.boolean().optional().default(false),
+            supportedCareTypes: z.array(careTypeSchema).min(1),
+            minDurationMinutes: z.number().int().min(15).max(1440).optional().nullable(),
+            maxDurationMinutes: z.number().int().min(15).max(10080).optional().nullable(),
+            fullDayStartTime: z.string().regex(hhmmRegex).optional().nullable(),
+            fullDayEndTime: z.string().regex(hhmmRegex).optional().nullable(),
+            overnightStartTime: z.string().regex(hhmmRegex).optional().nullable(),
+            overnightEndTime: z.string().regex(hhmmRegex).optional().nullable(),
+            minAdvanceMinutes: z.number().int().min(0).max(525600).optional().default(0),
+            maxAdvanceDays: z.number().int().min(1).max(365).optional().nullable(),
+            bookingCutoffMinutes: z.number().int().min(0).max(43200).optional().default(0),
+            isActive: z.boolean().optional().default(true),
+          })
+          .strict()
+      )
+      .min(1),
+    reason: z.string().trim().min(5).max(500),
+  })
+  .strict();
+
+export const createAvailabilityExceptionSchema = z
+  .object({
+    startTime: z.string().datetime("Valid ISO startTime is required"),
+    endTime: z.string().datetime("Valid ISO endTime is required"),
+    exceptionType: z.enum([
+      "CLOSURE",
+      "BLACKOUT",
+      "REDUCED_CAPACITY",
+      "SPECIAL_HOURS",
+      "STAFFING_SHORTAGE",
+      "EMERGENCY",
+    ]),
+    reason: z.string().trim().min(5, "A clear operational reason is required").max(500),
+    reducedCapacity: z.number().int().min(0).max(500).optional().nullable(),
+    specialOpenTime: z.string().regex(hhmmRegex).optional().nullable(),
+    specialCloseTime: z.string().regex(hhmmRegex).optional().nullable(),
+    blocksOvernight: z.boolean().optional().default(false),
+    overrideMetadata: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
+export const upsertBookingPolicySchema = z
+  .object({
+    currency: z
+      .string()
+      .trim()
+      .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO-4217 code"),
+    hourlyRate: z
+      .string()
+      .trim()
+      .regex(/^\d+(\.\d{1,2})?$/, "Invalid hourlyRate decimal format")
+      .optional()
+      .nullable(),
+    fullDayRate: z
+      .string()
+      .trim()
+      .regex(/^\d+(\.\d{1,2})?$/, "Invalid fullDayRate decimal format")
+      .optional()
+      .nullable(),
+    overnightRate: z
+      .string()
+      .trim()
+      .regex(/^\d+(\.\d{1,2})?$/, "Invalid overnightRate decimal format")
+      .optional()
+      .nullable(),
+    minimumCharge: z
+      .string()
+      .trim()
+      .regex(/^\d+(\.\d{1,2})?$/, "Invalid minimumCharge decimal format")
+      .optional()
+      .default("0.00"),
+    roundingIncrementMinutes: z.number().int().min(1).max(240).optional().default(15),
+    fullDayWindowStart: z.string().regex(hhmmRegex).optional().nullable(),
+    fullDayWindowEnd: z.string().regex(hhmmRegex).optional().nullable(),
+    overnightWindowStart: z.string().regex(hhmmRegex).optional().nullable(),
+    overnightWindowEnd: z.string().regex(hhmmRegex).optional().nullable(),
+    checkInEarlyGraceMinutes: z.number().int().min(0).max(240).optional().default(15),
+    checkInLateGraceMinutes: z.number().int().min(0).max(240).optional().default(30),
+    checkOutGraceMinutes: z.number().int().min(0).max(240).optional().default(15),
+    noShowCutoffMinutes: z.number().int().min(0).max(720).optional().default(60),
+    cancellationCutoffMinutes: z.number().int().min(0).max(43200).optional().default(120),
+    modificationCutoffMinutes: z.number().int().min(0).max(43200).optional().default(120),
+    holdDurationMinutes: z.number().int().min(1).max(120).optional().default(15),
+    overnightSafetyPolicyVerified: z.boolean().optional().default(false),
+    cancellationPolicyText: z.string().trim().max(2000).optional().nullable(),
+    reason: z.string().trim().min(5).max(500),
+  })
+  .strict();
+
+export const checkInChildSchema = z
+  .object({
+    centerId: z.string().uuid().optional(),
+    childId: z.string().uuid().optional(),
+    actualTimestamp: z.string().datetime().optional(),
+    authorizedGuardianName: z.string().trim().min(2).max(255),
+    authorizedGuardianRelationship: z.string().trim().min(2).max(100),
+    notes: z.string().trim().max(1000).optional(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+  })
+  .strict();
+
+export const checkOutChildSchema = z
+  .object({
+    centerId: z.string().uuid().optional(),
+    childId: z.string().uuid().optional(),
+    actualTimestamp: z.string().datetime().optional(),
+    authorizedGuardianName: z.string().trim().min(2).max(255),
+    authorizedGuardianRelationship: z.string().trim().min(2).max(100),
+    pickupVerificationMethod: z.enum([
+      "GOVERNMENT_ID",
+      "GUARDIAN_PIN",
+      "AUTHORIZED_PICKUP_LIST",
+      "ADMIN_VERIFIED_OVERRIDE",
+    ]),
+    pickupVerified: z.boolean(),
+    notes: z.string().trim().max(1000).optional(),
+    idempotencyKey: z.string().trim().min(4).max(128).optional(),
+  })
+  .strict();
+
+export const attendanceCorrectionSchema = z
+  .object({
+    correctsEventId: z.string().uuid().optional().nullable(),
+    correctedEventType: z.enum([
+      "CHECK_IN",
+      "CHECK_OUT",
+      "LATE_CHECK_IN",
+      "LATE_PICKUP",
+      "NO_SHOW",
+    ]),
+    correctedTimestamp: z.string().datetime("Valid ISO correctedTimestamp is required"),
+    reason: z
+      .string()
+      .trim()
+      .min(5, "A detailed audit reason is required for attendance corrections")
+      .max(1000),
+    authorizedGuardianName: z.string().trim().max(255).optional(),
+    notes: z.string().trim().max(1000).optional(),
+  })
+  .strict();

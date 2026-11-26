@@ -1,9 +1,12 @@
-name: Little Steps CI — Security, Storage & PostgreSQL Transactions
+name: Little Steps CI — Security, Storage, Booking Engine & PostgreSQL Transactions
 
 on:
   push:
     branches: [main, master]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -51,17 +54,35 @@ jobs:
       - name: ESLint validation
         run: ./node_modules/.bin/eslint .
 
+      - name: Verify Drizzle migration integrity
+        run: ./node_modules/.bin/drizzle-kit check
+
       - name: Run Admin Portal Security & Workflow Suite
         run: ./node_modules/.bin/jiti tests/admin-portal.test.ts
 
       - name: Run Storage & Malware Scanner Integration Suite
         run: ./node_modules/.bin/jiti tests/document-storage-scanner.test.ts
 
+      - name: Run Phase 3 Availability, Timezone & DST Suite
+        run: ./node_modules/.bin/jiti tests/availability.test.ts
+
+      - name: Run Phase 3 Booking Engine, Pricing & API Security Suite
+        run: ./node_modules/.bin/jiti tests/booking-engine.test.ts
+
+      - name: Run Phase 3 Caregiver Scheduling & Ratio Suite
+        run: ./node_modules/.bin/jiti tests/caregiver-scheduling.test.ts
+
+      - name: Run Phase 3 Attendance & Physical Occupancy Suite
+        run: ./node_modules/.bin/jiti tests/attendance.test.ts
+
       - name: Apply Drizzle migrations to isolated CI PostgreSQL database
         run: ./node_modules/.bin/drizzle-kit migrate
 
-      - name: Run Required Live PostgreSQL Transaction Suite
+      - name: Run Required Live PostgreSQL Transaction Suite (Phase 2.1)
         run: ./node_modules/.bin/jiti tests/postgres-transaction.test.ts
+
+      - name: Run Required Live PostgreSQL Booking Concurrency Suite (Phase 3)
+        run: ./node_modules/.bin/jiti tests/capacity-concurrency.test.ts
 
       - name: Production Build Verification
         run: ./node_modules/.bin/next build --webpack

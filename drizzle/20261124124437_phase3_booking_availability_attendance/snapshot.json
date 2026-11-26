@@ -1,0 +1,5571 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f66158e2-ef70-4941-bf77-936f4cfd439a",
+  "prevIds": [
+    "7114ba91-4fd3-4603-b43c-a4fa74280a9d"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|tbl|public.attendance_events",
+        "n|tbl|public.attendance_events",
+        "e|tbl|public.attendance_events",
+        "n|rel|public.attendance_events",
+        "n|type|public.attendance_events",
+        "n|rel|public.attendance_events_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_allocations"
+      ],
+      "writes": [
+        "s|tbl|public.booking_allocations",
+        "n|tbl|public.booking_allocations",
+        "e|tbl|public.booking_allocations",
+        "n|rel|public.booking_allocations",
+        "n|type|public.booking_allocations",
+        "n|rel|public.booking_allocations_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_notification_outbox"
+      ],
+      "writes": [
+        "s|tbl|public.booking_notification_outbox",
+        "n|tbl|public.booking_notification_outbox",
+        "e|tbl|public.booking_notification_outbox",
+        "n|rel|public.booking_notification_outbox",
+        "n|type|public.booking_notification_outbox",
+        "n|rel|public.booking_notification_outbox_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_assignments"
+      ],
+      "writes": [
+        "s|tbl|public.caregiver_assignments",
+        "n|tbl|public.caregiver_assignments",
+        "e|tbl|public.caregiver_assignments",
+        "n|rel|public.caregiver_assignments",
+        "n|type|public.caregiver_assignments",
+        "n|rel|public.caregiver_assignments_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_shifts"
+      ],
+      "writes": [
+        "s|tbl|public.caregiver_shifts",
+        "n|tbl|public.caregiver_shifts",
+        "e|tbl|public.caregiver_shifts",
+        "n|rel|public.caregiver_shifts",
+        "n|type|public.caregiver_shifts",
+        "n|rel|public.caregiver_shifts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_availability_exceptions"
+      ],
+      "writes": [
+        "s|tbl|public.center_availability_exceptions",
+        "n|tbl|public.center_availability_exceptions",
+        "e|tbl|public.center_availability_exceptions",
+        "n|rel|public.center_availability_exceptions",
+        "n|type|public.center_availability_exceptions",
+        "n|rel|public.center_availability_exceptions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_availability_rules"
+      ],
+      "writes": [
+        "s|tbl|public.center_availability_rules",
+        "n|tbl|public.center_availability_rules",
+        "e|tbl|public.center_availability_rules",
+        "n|rel|public.center_availability_rules",
+        "n|type|public.center_availability_rules",
+        "n|rel|public.center_availability_rules_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_booking_policies"
+      ],
+      "writes": [
+        "s|tbl|public.center_booking_policies",
+        "n|tbl|public.center_booking_policies",
+        "e|tbl|public.center_booking_policies",
+        "n|rel|public.center_booking_policies",
+        "n|type|public.center_booking_policies",
+        "n|rel|public.center_booking_policies_pkey",
+        "n|rel|public.center_booking_policies_center_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "age_group"
+      ],
+      "writes": [
+        "s|col|public.bookings.age_group",
+        "n|col|public.bookings.age_group",
+        "e|col|public.bookings.age_group"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "currency"
+      ],
+      "writes": [
+        "s|col|public.bookings.currency",
+        "n|col|public.bookings.currency",
+        "e|col|public.bookings.currency"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "pricing_snapshot"
+      ],
+      "writes": [
+        "s|col|public.bookings.pricing_snapshot",
+        "n|col|public.bookings.pricing_snapshot",
+        "e|col|public.bookings.pricing_snapshot"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "idempotency_key"
+      ],
+      "writes": [
+        "s|col|public.bookings.idempotency_key",
+        "n|col|public.bookings.idempotency_key",
+        "e|col|public.bookings.idempotency_key"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "staffing_flagged"
+      ],
+      "writes": [
+        "s|col|public.bookings.staffing_flagged",
+        "n|col|public.bookings.staffing_flagged",
+        "e|col|public.bookings.staffing_flagged"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "staffing_flag_reason"
+      ],
+      "writes": [
+        "s|col|public.bookings.staffing_flag_reason",
+        "n|col|public.bookings.staffing_flag_reason",
+        "e|col|public.bookings.staffing_flag_reason"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "cancelled_at"
+      ],
+      "writes": [
+        "s|col|public.bookings.cancelled_at",
+        "n|col|public.bookings.cancelled_at",
+        "e|col|public.bookings.cancelled_at"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "expired_at"
+      ],
+      "writes": [
+        "s|col|public.bookings.expired_at",
+        "n|col|public.bookings.expired_at",
+        "e|col|public.bookings.expired_at"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "checked_in_at"
+      ],
+      "writes": [
+        "s|col|public.bookings.checked_in_at",
+        "n|col|public.bookings.checked_in_at",
+        "e|col|public.bookings.checked_in_at"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "bookings",
+        "checked_out_at"
+      ],
+      "writes": [
+        "s|col|public.bookings.checked_out_at",
+        "n|col|public.bookings.checked_out_at",
+        "e|col|public.bookings.checked_out_at"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "capacity_rules",
+        "staff_count"
+      ],
+      "writes": [
+        "s|col|public.capacity_rules.staff_count",
+        "n|col|public.capacity_rules.staff_count",
+        "e|col|public.capacity_rules.staff_count"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "capacity_rules",
+        "children_per_staff"
+      ],
+      "writes": [
+        "s|col|public.capacity_rules.children_per_staff",
+        "n|col|public.capacity_rules.children_per_staff",
+        "e|col|public.capacity_rules.children_per_staff"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "capacity_rules",
+        "min_age_months"
+      ],
+      "writes": [
+        "s|col|public.capacity_rules.min_age_months",
+        "n|col|public.capacity_rules.min_age_months",
+        "e|col|public.capacity_rules.min_age_months"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "capacity_rules",
+        "max_age_months"
+      ],
+      "writes": [
+        "s|col|public.capacity_rules.max_age_months",
+        "n|col|public.capacity_rules.max_age_months",
+        "e|col|public.capacity_rules.max_age_months"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "capacity_rules",
+        "created_at"
+      ],
+      "writes": [
+        "s|col|public.capacity_rules.created_at",
+        "n|col|public.capacity_rules.created_at",
+        "e|col|public.capacity_rules.created_at"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "centers",
+        "timezone"
+      ],
+      "writes": [
+        "s|col|public.centers.timezone",
+        "n|col|public.centers.timezone",
+        "e|col|public.centers.timezone"
+      ],
+      "reads": [
+        "n|tbl|public.centers",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "centers",
+        "overnight_enabled"
+      ],
+      "writes": [
+        "s|col|public.centers.overnight_enabled",
+        "n|col|public.centers.overnight_enabled",
+        "e|col|public.centers.overnight_enabled"
+      ],
+      "reads": [
+        "n|tbl|public.centers",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "centers",
+        "currency"
+      ],
+      "writes": [
+        "s|col|public.centers.currency",
+        "n|col|public.centers.currency",
+        "e|col|public.centers.currency"
+      ],
+      "reads": [
+        "n|tbl|public.centers",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "attendance_events",
+        "attendance_events_booking_idx"
+      ],
+      "writes": [
+        "s|idx|public.attendance_events_booking_idx",
+        "n|idx|public.attendance_events_booking_idx",
+        "e|idx|public.attendance_events_booking_idx",
+        "n|rel|public.attendance_events_booking_idx"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|col|public.attendance_events.booking_id",
+        "n|col|public.attendance_events.event_timestamp"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "attendance_events",
+        "attendance_events_center_idx"
+      ],
+      "writes": [
+        "s|idx|public.attendance_events_center_idx",
+        "n|idx|public.attendance_events_center_idx",
+        "e|idx|public.attendance_events_center_idx",
+        "n|rel|public.attendance_events_center_idx"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|col|public.attendance_events.center_id",
+        "n|col|public.attendance_events.event_timestamp"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "attendance_events",
+        "attendance_events_child_idx"
+      ],
+      "writes": [
+        "s|idx|public.attendance_events_child_idx",
+        "n|idx|public.attendance_events_child_idx",
+        "e|idx|public.attendance_events_child_idx",
+        "n|rel|public.attendance_events_child_idx"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|col|public.attendance_events.child_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "attendance_events",
+        "attendance_events_idempotency_idx"
+      ],
+      "writes": [
+        "s|idx|public.attendance_events_idempotency_idx",
+        "n|idx|public.attendance_events_idempotency_idx",
+        "e|idx|public.attendance_events_idempotency_idx",
+        "n|rel|public.attendance_events_idempotency_idx"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|col|public.attendance_events.idempotency_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_allocations",
+        "booking_alloc_center_range_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_alloc_center_range_idx",
+        "n|idx|public.booking_alloc_center_range_idx",
+        "e|idx|public.booking_alloc_center_range_idx",
+        "n|rel|public.booking_alloc_center_range_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_allocations",
+        "n|sch|public",
+        "n|col|public.booking_allocations.center_id",
+        "n|col|public.booking_allocations.allocation_start",
+        "n|col|public.booking_allocations.allocation_end"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_allocations",
+        "booking_alloc_center_age_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_alloc_center_age_status_idx",
+        "n|idx|public.booking_alloc_center_age_status_idx",
+        "e|idx|public.booking_alloc_center_age_status_idx",
+        "n|rel|public.booking_alloc_center_age_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_allocations",
+        "n|sch|public",
+        "n|col|public.booking_allocations.center_id",
+        "n|col|public.booking_allocations.age_group",
+        "n|col|public.booking_allocations.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_allocations",
+        "booking_alloc_booking_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_alloc_booking_status_idx",
+        "n|idx|public.booking_alloc_booking_status_idx",
+        "e|idx|public.booking_alloc_booking_status_idx",
+        "n|rel|public.booking_alloc_booking_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_allocations",
+        "n|sch|public",
+        "n|col|public.booking_allocations.booking_id",
+        "n|col|public.booking_allocations.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_allocations",
+        "booking_alloc_hold_exp_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_alloc_hold_exp_idx",
+        "n|idx|public.booking_alloc_hold_exp_idx",
+        "e|idx|public.booking_alloc_hold_exp_idx",
+        "n|rel|public.booking_alloc_hold_exp_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_allocations",
+        "n|sch|public",
+        "n|col|public.booking_allocations.hold_expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_notification_outbox",
+        "booking_notif_outbox_idemp_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_notif_outbox_idemp_idx",
+        "n|idx|public.booking_notif_outbox_idemp_idx",
+        "e|idx|public.booking_notif_outbox_idemp_idx",
+        "n|rel|public.booking_notif_outbox_idemp_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.idempotency_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_notification_outbox",
+        "booking_notif_outbox_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_notif_outbox_status_idx",
+        "n|idx|public.booking_notif_outbox_status_idx",
+        "e|idx|public.booking_notif_outbox_status_idx",
+        "n|rel|public.booking_notif_outbox_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.status",
+        "n|col|public.booking_notification_outbox.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_notification_outbox",
+        "booking_notif_outbox_booking_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_notif_outbox_booking_idx",
+        "n|idx|public.booking_notif_outbox_booking_idx",
+        "e|idx|public.booking_notif_outbox_booking_idx",
+        "n|rel|public.booking_notif_outbox_booking_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.booking_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "bookings",
+        "bookings_idempotency_key_idx"
+      ],
+      "writes": [
+        "s|idx|public.bookings_idempotency_key_idx",
+        "n|idx|public.bookings_idempotency_key_idx",
+        "e|idx|public.bookings_idempotency_key_idx",
+        "n|rel|public.bookings_idempotency_key_idx"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.bookings.idempotency_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "bookings",
+        "bookings_center_time_range_idx"
+      ],
+      "writes": [
+        "s|idx|public.bookings_center_time_range_idx",
+        "n|idx|public.bookings_center_time_range_idx",
+        "e|idx|public.bookings_center_time_range_idx",
+        "n|rel|public.bookings_center_time_range_idx"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.bookings.center_id",
+        "n|col|public.bookings.start_time",
+        "n|col|public.bookings.end_time"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "bookings",
+        "bookings_child_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.bookings_child_id_idx",
+        "n|idx|public.bookings_child_id_idx",
+        "e|idx|public.bookings_child_id_idx",
+        "n|rel|public.bookings_child_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.bookings.child_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "capacity_rules",
+        "capacity_rules_center_age_group_idx"
+      ],
+      "writes": [
+        "s|idx|public.capacity_rules_center_age_group_idx",
+        "n|idx|public.capacity_rules_center_age_group_idx",
+        "e|idx|public.capacity_rules_center_age_group_idx",
+        "n|rel|public.capacity_rules_center_age_group_idx"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public",
+        "n|col|public.capacity_rules.center_id",
+        "n|col|public.capacity_rules.age_group"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "caregiver_assignments",
+        "caregiver_assign_booking_idx"
+      ],
+      "writes": [
+        "s|idx|public.caregiver_assign_booking_idx",
+        "n|idx|public.caregiver_assign_booking_idx",
+        "e|idx|public.caregiver_assign_booking_idx",
+        "n|rel|public.caregiver_assign_booking_idx"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.booking_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "caregiver_assignments",
+        "caregiver_assign_caregiver_range_idx"
+      ],
+      "writes": [
+        "s|idx|public.caregiver_assign_caregiver_range_idx",
+        "n|idx|public.caregiver_assign_caregiver_range_idx",
+        "e|idx|public.caregiver_assign_caregiver_range_idx",
+        "n|rel|public.caregiver_assign_caregiver_range_idx"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.caregiver_id",
+        "n|col|public.caregiver_assignments.assigned_start",
+        "n|col|public.caregiver_assignments.assigned_end"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "caregiver_assignments",
+        "caregiver_assign_center_range_idx"
+      ],
+      "writes": [
+        "s|idx|public.caregiver_assign_center_range_idx",
+        "n|idx|public.caregiver_assign_center_range_idx",
+        "e|idx|public.caregiver_assign_center_range_idx",
+        "n|rel|public.caregiver_assign_center_range_idx"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.center_id",
+        "n|col|public.caregiver_assignments.assigned_start",
+        "n|col|public.caregiver_assignments.assigned_end"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "caregiver_shifts",
+        "caregiver_shifts_center_range_idx"
+      ],
+      "writes": [
+        "s|idx|public.caregiver_shifts_center_range_idx",
+        "n|idx|public.caregiver_shifts_center_range_idx",
+        "e|idx|public.caregiver_shifts_center_range_idx",
+        "n|rel|public.caregiver_shifts_center_range_idx"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_shifts",
+        "n|sch|public",
+        "n|col|public.caregiver_shifts.center_id",
+        "n|col|public.caregiver_shifts.shift_start",
+        "n|col|public.caregiver_shifts.shift_end"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "caregiver_shifts",
+        "caregiver_shifts_caregiver_range_idx"
+      ],
+      "writes": [
+        "s|idx|public.caregiver_shifts_caregiver_range_idx",
+        "n|idx|public.caregiver_shifts_caregiver_range_idx",
+        "e|idx|public.caregiver_shifts_caregiver_range_idx",
+        "n|rel|public.caregiver_shifts_caregiver_range_idx"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_shifts",
+        "n|sch|public",
+        "n|col|public.caregiver_shifts.caregiver_id",
+        "n|col|public.caregiver_shifts.shift_start",
+        "n|col|public.caregiver_shifts.shift_end"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "caregiver_shifts",
+        "caregiver_shifts_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.caregiver_shifts_status_idx",
+        "n|idx|public.caregiver_shifts_status_idx",
+        "e|idx|public.caregiver_shifts_status_idx",
+        "n|rel|public.caregiver_shifts_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_shifts",
+        "n|sch|public",
+        "n|col|public.caregiver_shifts.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "center_availability_exceptions",
+        "center_avail_exc_center_range_idx"
+      ],
+      "writes": [
+        "s|idx|public.center_avail_exc_center_range_idx",
+        "n|idx|public.center_avail_exc_center_range_idx",
+        "e|idx|public.center_avail_exc_center_range_idx",
+        "n|rel|public.center_avail_exc_center_range_idx"
+      ],
+      "reads": [
+        "n|tbl|public.center_availability_exceptions",
+        "n|sch|public",
+        "n|col|public.center_availability_exceptions.center_id",
+        "n|col|public.center_availability_exceptions.start_time",
+        "n|col|public.center_availability_exceptions.end_time"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "center_availability_exceptions",
+        "center_avail_exc_type_idx"
+      ],
+      "writes": [
+        "s|idx|public.center_avail_exc_type_idx",
+        "n|idx|public.center_avail_exc_type_idx",
+        "e|idx|public.center_avail_exc_type_idx",
+        "n|rel|public.center_avail_exc_type_idx"
+      ],
+      "reads": [
+        "n|tbl|public.center_availability_exceptions",
+        "n|sch|public",
+        "n|col|public.center_availability_exceptions.exception_type"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "center_availability_rules",
+        "center_avail_rules_center_day_idx"
+      ],
+      "writes": [
+        "s|idx|public.center_avail_rules_center_day_idx",
+        "n|idx|public.center_avail_rules_center_day_idx",
+        "e|idx|public.center_avail_rules_center_day_idx",
+        "n|rel|public.center_avail_rules_center_day_idx"
+      ],
+      "reads": [
+        "n|tbl|public.center_availability_rules",
+        "n|sch|public",
+        "n|col|public.center_availability_rules.center_id",
+        "n|col|public.center_availability_rules.day_of_week"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "center_availability_rules",
+        "center_avail_rules_active_idx"
+      ],
+      "writes": [
+        "s|idx|public.center_avail_rules_active_idx",
+        "n|idx|public.center_avail_rules_active_idx",
+        "e|idx|public.center_avail_rules_active_idx",
+        "n|rel|public.center_avail_rules_active_idx"
+      ],
+      "reads": [
+        "n|tbl|public.center_availability_rules",
+        "n|sch|public",
+        "n|col|public.center_availability_rules.center_id",
+        "n|col|public.center_availability_rules.is_active"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "center_booking_policies",
+        "center_booking_policies_center_idx"
+      ],
+      "writes": [
+        "s|idx|public.center_booking_policies_center_idx",
+        "n|idx|public.center_booking_policies_center_idx",
+        "e|idx|public.center_booking_policies_center_idx",
+        "n|rel|public.center_booking_policies_center_idx"
+      ],
+      "reads": [
+        "n|tbl|public.center_booking_policies",
+        "n|sch|public",
+        "n|col|public.center_booking_policies.center_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_booking_id_bookings_id_fkey",
+        "n|fk|public.attendance_events.attendance_events_booking_id_bookings_id_fkey",
+        "e|fk|public.attendance_events.attendance_events_booking_id_bookings_id_fkey",
+        "n|con|public.attendance_events.attendance_events_booking_id_bookings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.attendance_events.booking_id",
+        "n|col|public.bookings.id",
+        "e|uniqueness|public.bookings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_child_id_children_id_fkey",
+        "n|fk|public.attendance_events.attendance_events_child_id_children_id_fkey",
+        "e|fk|public.attendance_events.attendance_events_child_id_children_id_fkey",
+        "n|con|public.attendance_events.attendance_events_child_id_children_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.children",
+        "n|sch|public",
+        "n|col|public.attendance_events.child_id",
+        "n|col|public.children.id",
+        "e|uniqueness|public.children.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_center_id_centers_id_fkey",
+        "n|fk|public.attendance_events.attendance_events_center_id_centers_id_fkey",
+        "e|fk|public.attendance_events.attendance_events_center_id_centers_id_fkey",
+        "n|con|public.attendance_events.attendance_events_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.attendance_events.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_performed_by_users_id_fkey",
+        "n|fk|public.attendance_events.attendance_events_performed_by_users_id_fkey",
+        "e|fk|public.attendance_events.attendance_events_performed_by_users_id_fkey",
+        "n|con|public.attendance_events.attendance_events_performed_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.attendance_events.performed_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_allocations"
+      ],
+      "writes": [
+        "s|fk|public.booking_allocations.booking_allocations_booking_id_bookings_id_fkey",
+        "n|fk|public.booking_allocations.booking_allocations_booking_id_bookings_id_fkey",
+        "e|fk|public.booking_allocations.booking_allocations_booking_id_bookings_id_fkey",
+        "n|con|public.booking_allocations.booking_allocations_booking_id_bookings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.booking_allocations",
+        "n|sch|public",
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.booking_allocations.booking_id",
+        "n|col|public.bookings.id",
+        "e|uniqueness|public.bookings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_allocations"
+      ],
+      "writes": [
+        "s|fk|public.booking_allocations.booking_allocations_center_id_centers_id_fkey",
+        "n|fk|public.booking_allocations.booking_allocations_center_id_centers_id_fkey",
+        "e|fk|public.booking_allocations.booking_allocations_center_id_centers_id_fkey",
+        "n|con|public.booking_allocations.booking_allocations_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.booking_allocations",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.booking_allocations.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_notification_outbox"
+      ],
+      "writes": [
+        "s|fk|public.booking_notification_outbox.booking_notification_outbox_booking_id_bookings_id_fkey",
+        "n|fk|public.booking_notification_outbox.booking_notification_outbox_booking_id_bookings_id_fkey",
+        "e|fk|public.booking_notification_outbox.booking_notification_outbox_booking_id_bookings_id_fkey",
+        "n|con|public.booking_notification_outbox.booking_notification_outbox_booking_id_bookings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.booking_id",
+        "n|col|public.bookings.id",
+        "e|uniqueness|public.bookings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_notification_outbox"
+      ],
+      "writes": [
+        "s|fk|public.booking_notification_outbox.booking_notification_outbox_recipient_user_id_users_id_fkey",
+        "n|fk|public.booking_notification_outbox.booking_notification_outbox_recipient_user_id_users_id_fkey",
+        "e|fk|public.booking_notification_outbox.booking_notification_outbox_recipient_user_id_users_id_fkey",
+        "n|con|public.booking_notification_outbox.booking_notification_outbox_recipient_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.booking_notification_outbox",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.booking_notification_outbox.recipient_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_assignments"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_assignments.caregiver_assignments_booking_id_bookings_id_fkey",
+        "n|fk|public.caregiver_assignments.caregiver_assignments_booking_id_bookings_id_fkey",
+        "e|fk|public.caregiver_assignments.caregiver_assignments_booking_id_bookings_id_fkey",
+        "n|con|public.caregiver_assignments.caregiver_assignments_booking_id_bookings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.booking_id",
+        "n|col|public.bookings.id",
+        "e|uniqueness|public.bookings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_assignments"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_assignments.caregiver_assignments_caregiver_id_caregivers_id_fkey",
+        "n|fk|public.caregiver_assignments.caregiver_assignments_caregiver_id_caregivers_id_fkey",
+        "e|fk|public.caregiver_assignments.caregiver_assignments_caregiver_id_caregivers_id_fkey",
+        "n|con|public.caregiver_assignments.caregiver_assignments_caregiver_id_caregivers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|tbl|public.caregivers",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.caregiver_id",
+        "n|col|public.caregivers.id",
+        "e|uniqueness|public.caregivers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_assignments"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_assignments.caregiver_assignments_center_id_centers_id_fkey",
+        "n|fk|public.caregiver_assignments.caregiver_assignments_center_id_centers_id_fkey",
+        "e|fk|public.caregiver_assignments.caregiver_assignments_center_id_centers_id_fkey",
+        "n|con|public.caregiver_assignments.caregiver_assignments_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_assignments"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_assignments.caregiver_assignments_shift_id_caregiver_shifts_id_fkey",
+        "n|fk|public.caregiver_assignments.caregiver_assignments_shift_id_caregiver_shifts_id_fkey",
+        "e|fk|public.caregiver_assignments.caregiver_assignments_shift_id_caregiver_shifts_id_fkey",
+        "n|con|public.caregiver_assignments.caregiver_assignments_shift_id_caregiver_shifts_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|tbl|public.caregiver_shifts",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.shift_id",
+        "n|col|public.caregiver_shifts.id",
+        "e|uniqueness|public.caregiver_shifts.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_assignments"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_assignments.caregiver_assignments_assigned_by_users_id_fkey",
+        "n|fk|public.caregiver_assignments.caregiver_assignments_assigned_by_users_id_fkey",
+        "e|fk|public.caregiver_assignments.caregiver_assignments_assigned_by_users_id_fkey",
+        "n|con|public.caregiver_assignments.caregiver_assignments_assigned_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_assignments",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.caregiver_assignments.assigned_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_shifts"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_shifts.caregiver_shifts_caregiver_id_caregivers_id_fkey",
+        "n|fk|public.caregiver_shifts.caregiver_shifts_caregiver_id_caregivers_id_fkey",
+        "e|fk|public.caregiver_shifts.caregiver_shifts_caregiver_id_caregivers_id_fkey",
+        "n|con|public.caregiver_shifts.caregiver_shifts_caregiver_id_caregivers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_shifts",
+        "n|sch|public",
+        "n|tbl|public.caregivers",
+        "n|sch|public",
+        "n|col|public.caregiver_shifts.caregiver_id",
+        "n|col|public.caregivers.id",
+        "e|uniqueness|public.caregivers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_shifts"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_shifts.caregiver_shifts_center_id_centers_id_fkey",
+        "n|fk|public.caregiver_shifts.caregiver_shifts_center_id_centers_id_fkey",
+        "e|fk|public.caregiver_shifts.caregiver_shifts_center_id_centers_id_fkey",
+        "n|con|public.caregiver_shifts.caregiver_shifts_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_shifts",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.caregiver_shifts.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "caregiver_shifts"
+      ],
+      "writes": [
+        "s|fk|public.caregiver_shifts.caregiver_shifts_created_by_users_id_fkey",
+        "n|fk|public.caregiver_shifts.caregiver_shifts_created_by_users_id_fkey",
+        "e|fk|public.caregiver_shifts.caregiver_shifts_created_by_users_id_fkey",
+        "n|con|public.caregiver_shifts.caregiver_shifts_created_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.caregiver_shifts",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.caregiver_shifts.created_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_availability_exceptions"
+      ],
+      "writes": [
+        "s|fk|public.center_availability_exceptions.center_availability_exceptions_center_id_centers_id_fkey",
+        "n|fk|public.center_availability_exceptions.center_availability_exceptions_center_id_centers_id_fkey",
+        "e|fk|public.center_availability_exceptions.center_availability_exceptions_center_id_centers_id_fkey",
+        "n|con|public.center_availability_exceptions.center_availability_exceptions_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.center_availability_exceptions",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.center_availability_exceptions.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_availability_exceptions"
+      ],
+      "writes": [
+        "s|fk|public.center_availability_exceptions.center_availability_exceptions_created_by_users_id_fkey",
+        "n|fk|public.center_availability_exceptions.center_availability_exceptions_created_by_users_id_fkey",
+        "e|fk|public.center_availability_exceptions.center_availability_exceptions_created_by_users_id_fkey",
+        "n|con|public.center_availability_exceptions.center_availability_exceptions_created_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.center_availability_exceptions",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.center_availability_exceptions.created_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_availability_rules"
+      ],
+      "writes": [
+        "s|fk|public.center_availability_rules.center_availability_rules_center_id_centers_id_fkey",
+        "n|fk|public.center_availability_rules.center_availability_rules_center_id_centers_id_fkey",
+        "e|fk|public.center_availability_rules.center_availability_rules_center_id_centers_id_fkey",
+        "n|con|public.center_availability_rules.center_availability_rules_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.center_availability_rules",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.center_availability_rules.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_booking_policies"
+      ],
+      "writes": [
+        "s|fk|public.center_booking_policies.center_booking_policies_center_id_centers_id_fkey",
+        "n|fk|public.center_booking_policies.center_booking_policies_center_id_centers_id_fkey",
+        "e|fk|public.center_booking_policies.center_booking_policies_center_id_centers_id_fkey",
+        "n|con|public.center_booking_policies.center_booking_policies_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.center_booking_policies",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.center_booking_policies.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "center_booking_policies"
+      ],
+      "writes": [
+        "s|fk|public.center_booking_policies.center_booking_policies_updated_by_users_id_fkey",
+        "n|fk|public.center_booking_policies.center_booking_policies_updated_by_users_id_fkey",
+        "e|fk|public.center_booking_policies.center_booking_policies_updated_by_users_id_fkey",
+        "n|con|public.center_booking_policies.center_booking_policies_updated_by_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.center_booking_policies",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.center_booking_policies.updated_by",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "capacity_rules"
+      ],
+      "writes": [
+        "s|ck|public.capacity_rules.capacity_rules_staff_count_pos",
+        "n|ck|public.capacity_rules.capacity_rules_staff_count_pos",
+        "e|ck|public.capacity_rules.capacity_rules_staff_count_pos",
+        "n|con|public.capacity_rules.capacity_rules_staff_count_pos"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public",
+        "n|col|public.capacity_rules.staff_count"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "capacity_rules"
+      ],
+      "writes": [
+        "s|ck|public.capacity_rules.capacity_rules_children_per_staff_pos",
+        "n|ck|public.capacity_rules.capacity_rules_children_per_staff_pos",
+        "e|ck|public.capacity_rules.capacity_rules_children_per_staff_pos",
+        "n|con|public.capacity_rules.capacity_rules_children_per_staff_pos"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public",
+        "n|col|public.capacity_rules.children_per_staff"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "capacity_rules"
+      ],
+      "writes": [
+        "s|ck|public.capacity_rules.capacity_rules_age_months_valid",
+        "n|ck|public.capacity_rules.capacity_rules_age_months_valid",
+        "e|ck|public.capacity_rules.capacity_rules_age_months_valid",
+        "n|con|public.capacity_rules.capacity_rules_age_months_valid"
+      ],
+      "reads": [
+        "n|tbl|public.capacity_rules",
+        "n|sch|public",
+        "n|col|public.capacity_rules.min_age_months",
+        "n|col|public.capacity_rules.max_age_months"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "attendance_events",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "booking_allocations",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "booking_notification_outbox",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "caregiver_assignments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "caregiver_shifts",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "center_availability_exceptions",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "center_availability_rules",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "center_booking_policies",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "booking_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "child_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "event_type",
+        "type": "varchar(50)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "event_timestamp",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "performed_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "performed_by_role",
+        "type": "varchar(50)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "authorized_guardian_name",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "authorized_guardian_relationship",
+        "type": "varchar(100)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "pickup_verification_method",
+        "type": "varchar(80)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "pickup_verified",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "corrects_event_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "correction_metadata",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "idempotency_key",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "age_group",
+        "type": "varchar(60)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "allocation_start",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "allocation_end",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "capacity_units",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "status",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'CONFIRMED'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "hold_expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "released_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "release_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "recipient_user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "recipient_email",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "event_type",
+        "type": "varchar(80)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "channel",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'IN_APP_AND_EMAIL'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "payload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "status",
+        "type": "varchar(30)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'PENDING'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "last_error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "idempotency_key",
+        "type": "varchar(160)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "delivered_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "age_group",
+        "type": "varchar(60)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "currency",
+        "type": "varchar(10)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "pricing_snapshot",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "idempotency_key",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "staffing_flagged",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "staffing_flag_reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "cancelled_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "expired_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "checked_in_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "checked_out_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "staff_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "children_per_staff",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "min_age_months",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "max_age_months",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "booking_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "shift_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "age_group",
+        "type": "varchar(60)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "assigned_start",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "assigned_end",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "status",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'ASSIGNED'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "assigned_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "shift_start",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "shift_end",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "status",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'SCHEDULED'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "supported_age_groups",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "max_concurrent_children",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "breaks",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "created_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "start_time",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "end_time",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "exception_type",
+        "type": "varchar(50)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "reduced_capacity",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "special_open_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "special_close_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "blocks_overnight",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "override_metadata",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "created_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "is_active",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "day_of_week",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "open_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "close_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "is_closed",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "supports_overnight",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "supported_care_types",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "min_duration_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "max_duration_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "full_day_start_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "full_day_end_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "overnight_start_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "overnight_end_time",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "min_advance_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "max_advance_days",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "booking_cutoff_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "is_active",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "true",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "policy_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "currency",
+        "type": "varchar(10)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "hourly_rate",
+        "type": "numeric(10,2)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "full_day_rate",
+        "type": "numeric(10,2)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "overnight_rate",
+        "type": "numeric(10,2)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "minimum_charge",
+        "type": "numeric(10,2)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'0.00'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "rounding_increment_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "15",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "full_day_window_start",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "full_day_window_end",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "overnight_window_start",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "overnight_window_end",
+        "type": "varchar(5)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "check_in_early_grace_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "15",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "check_in_late_grace_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "30",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "check_out_grace_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "15",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "no_show_cutoff_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "60",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "cancellation_cutoff_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "120",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "modification_cutoff_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "120",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "hold_duration_minutes",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "15",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "overnight_safety_policy_verified",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "cancellation_policy_text",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "updated_by",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "centers",
+        "name": "timezone",
+        "type": "varchar(100)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "centers",
+        "name": "overnight_enabled",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "centers",
+        "name": "currency",
+        "type": "varchar(10)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_booking_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "booking_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "event_timestamp",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_center_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "event_timestamp",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_child_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "child_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_idempotency_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_alloc_center_range_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "allocation_start",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "allocation_end",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_alloc_center_age_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "age_group",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_alloc_booking_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "booking_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_alloc_hold_exp_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "hold_expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_outbox_idemp_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_outbox_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_outbox_booking_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "booking_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "bookings_idempotency_key_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "bookings_center_time_range_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "start_time",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "end_time",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "bookings",
+        "name": "bookings_child_id_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "child_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "capacity_rules_center_age_group_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "age_group",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assign_booking_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "booking_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assign_caregiver_range_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "caregiver_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "assigned_start",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "assigned_end",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assign_center_range_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "assigned_start",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "assigned_end",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_center_range_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shift_start",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shift_end",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_caregiver_range_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "caregiver_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shift_start",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "shift_end",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_avail_exc_center_range_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "start_time",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "end_time",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_avail_exc_type_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "exception_type",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_avail_rules_center_day_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "day_of_week",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_avail_rules_active_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "is_active",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_booking_policies_center_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_booking_id_bookings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "booking_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "bookings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_child_id_children_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "child_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "children",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_performed_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "performed_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_allocations_booking_id_bookings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "booking_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "bookings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_allocations_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notification_outbox_booking_id_bookings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "booking_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "bookings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notification_outbox_recipient_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "recipient_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assignments_booking_id_bookings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "booking_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "bookings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assignments_caregiver_id_caregivers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "caregiver_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "caregivers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assignments_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assignments_shift_id_caregiver_shifts_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "shift_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "caregiver_shifts",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assignments_assigned_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "assigned_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_caregiver_id_caregivers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "caregiver_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "caregivers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_created_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_availability_exceptions_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_availability_exceptions_created_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "created_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_availability_rules_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_booking_policies_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_booking_policies_updated_by_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "updated_by"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_allocations_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notification_outbox_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assignments_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_availability_exceptions_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_availability_rules_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_booking_policies_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_booking_policies_center_id_key",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_type_valid",
+        "value": "\"event_type\" IN ('CHECK_IN', 'CHECK_OUT', 'LATE_CHECK_IN', 'LATE_PICKUP', 'NO_SHOW', 'ATTENDANCE_CORRECTION')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_alloc_valid_range",
+        "value": "\"allocation_end\" > \"allocation_start\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_alloc_units_pos",
+        "value": "\"capacity_units\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_allocations",
+        "name": "booking_alloc_status_valid",
+        "value": "\"status\" IN ('HELD', 'CONFIRMED', 'CHECKED_IN', 'RELEASED', 'EXPIRED', 'CANCELLED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_notification_outbox",
+        "name": "booking_notif_outbox_status_valid",
+        "value": "\"status\" IN ('PENDING', 'DELIVERED', 'FAILED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "capacity_rules_staff_count_pos",
+        "value": "\"staff_count\" IS NULL OR \"staff_count\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "capacity_rules_children_per_staff_pos",
+        "value": "\"children_per_staff\" IS NULL OR \"children_per_staff\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "capacity_rules",
+        "name": "capacity_rules_age_months_valid",
+        "value": "\"min_age_months\" IS NULL OR \"max_age_months\" IS NULL OR (\"min_age_months\" >= 0 AND \"max_age_months\" >= \"min_age_months\")",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assign_valid_range",
+        "value": "\"assigned_end\" > \"assigned_start\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_assignments",
+        "name": "caregiver_assign_status_valid",
+        "value": "\"status\" IN ('ASSIGNED', 'ACTIVE', 'COMPLETED', 'RELEASED', 'REASSIGNMENT_REQUIRED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_valid_range",
+        "value": "\"shift_end\" > \"shift_start\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_max_children_pos",
+        "value": "\"max_concurrent_children\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "caregiver_shifts",
+        "name": "caregiver_shifts_status_valid",
+        "value": "\"status\" IN ('SCHEDULED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'ABSENT')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_avail_exc_valid_range",
+        "value": "\"end_time\" > \"start_time\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_avail_exc_reduced_cap_nonneg",
+        "value": "\"reduced_capacity\" IS NULL OR \"reduced_capacity\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_exceptions",
+        "name": "center_avail_exc_type_valid",
+        "value": "\"exception_type\" IN ('CLOSURE', 'BLACKOUT', 'REDUCED_CAPACITY', 'SPECIAL_HOURS', 'STAFFING_SHORTAGE', 'EMERGENCY')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_avail_rules_day_range",
+        "value": "\"day_of_week\" >= 0 AND \"day_of_week\" <= 6",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_avail_rules_min_dur_pos",
+        "value": "\"min_duration_minutes\" IS NULL OR \"min_duration_minutes\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_avail_rules_max_dur_valid",
+        "value": "\"max_duration_minutes\" IS NULL OR \"min_duration_minutes\" IS NULL OR \"max_duration_minutes\" >= \"min_duration_minutes\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_avail_rules_advance_nonneg",
+        "value": "\"min_advance_minutes\" >= 0 AND \"booking_cutoff_minutes\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_availability_rules",
+        "name": "center_avail_rules_max_adv_pos",
+        "value": "\"max_advance_days\" IS NULL OR \"max_advance_days\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_policy_version_pos",
+        "value": "\"policy_version\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_policy_rates_nonneg",
+        "value": "(\"hourly_rate\" IS NULL OR \"hourly_rate\" >= 0) AND (\"full_day_rate\" IS NULL OR \"full_day_rate\" >= 0) AND (\"overnight_rate\" IS NULL OR \"overnight_rate\" >= 0) AND \"minimum_charge\" >= 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_policy_rounding_pos",
+        "value": "\"rounding_increment_minutes\" > 0",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "center_booking_policies",
+        "name": "center_policy_windows_nonneg",
+        "value": "\"check_in_early_grace_minutes\" >= 0 AND \"check_in_late_grace_minutes\" >= 0 AND \"check_out_grace_minutes\" >= 0 AND \"no_show_cutoff_minutes\" >= 0 AND \"cancellation_cutoff_minutes\" >= 0 AND \"modification_cutoff_minutes\" >= 0 AND \"hold_duration_minutes\" > 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

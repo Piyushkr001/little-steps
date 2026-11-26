@@ -303,7 +303,10 @@ export const centers = pgTable(
       .$type<OperatingHoursSchedule>()
       .notNull()
       .default({}),
+    timezone: varchar("timezone", { length: 100 }),
     is24x7: boolean("is_24x7").notNull().default(false),
+    overnightEnabled: boolean("overnight_enabled").notNull().default(false),
+    currency: varchar("currency", { length: 10 }),
     approvedCapacity: integer("approved_capacity").notNull().default(20),
     currentOccupancy: integer("current_occupancy").notNull().default(0),
     hourlyRate: numeric("hourly_rate", { precision: 10, scale: 2 })
@@ -690,6 +693,28 @@ export const children = pgTable(
   (t) => [index("children_parent_id_idx").on(t.parentId)]
 );
 
+export interface BookingPricingSnapshot {
+  policyVersion: number;
+  currency: string;
+  careType: "HOURLY" | "FULL_DAY" | "OVERNIGHT";
+  billableMinutes: number;
+  billedUnits: number;
+  unitLabel: string;
+  unitRate: string;
+  subtotal: string;
+  minimumCharge: string;
+  minimumChargeApplied: boolean;
+  totalAmount: string;
+  lineItems: Array<{
+    code: string;
+    label: string;
+    quantity: number;
+    unitPrice: string;
+    amount: string;
+  }>;
+  quotedAt: string;
+}
+
 export const bookings = pgTable(
   "bookings",
   {
@@ -713,14 +738,24 @@ export const bookings = pgTable(
     careType: varchar("care_type", { length: 60 })
       .notNull()
       .default("FULL_DAY"),
+    ageGroup: varchar("age_group", { length: 60 }),
     startTime: timestamp("start_time", { withTimezone: true }).notNull(),
     endTime: timestamp("end_time", { withTimezone: true }).notNull(),
     totalAmount: numeric("total_amount", { precision: 10, scale: 2 }).notNull(),
+    currency: varchar("currency", { length: 10 }),
+    pricingSnapshot: jsonb("pricing_snapshot").$type<BookingPricingSnapshot>(),
     paymentStatus: varchar("payment_status", { length: 50 })
       .notNull()
       .default("PENDING"),
+    idempotencyKey: varchar("idempotency_key", { length: 128 }),
     hasConflict: boolean("has_conflict").notNull().default(false),
+    staffingFlagged: boolean("staffing_flagged").notNull().default(false),
+    staffingFlagReason: text("staffing_flag_reason"),
     cancellationReason: text("cancellation_reason"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    expiredAt: timestamp("expired_at", { withTimezone: true }),
+    checkedInAt: timestamp("checked_in_at", { withTimezone: true }),
+    checkedOutAt: timestamp("checked_out_at", { withTimezone: true }),
     notes: text("notes"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -731,9 +766,16 @@ export const bookings = pgTable(
   },
   (t) => [
     uniqueIndex("bookings_reference_idx").on(t.bookingReference),
+    uniqueIndex("bookings_idempotency_key_idx").on(t.idempotencyKey),
     index("bookings_center_status_idx").on(t.centerId, t.status),
+    index("bookings_center_time_range_idx").on(
+      t.centerId,
+      t.startTime,
+      t.endTime
+    ),
     index("bookings_provider_id_idx").on(t.providerId),
     index("bookings_parent_id_idx").on(t.parentId),
+    index("bookings_child_id_idx").on(t.childId),
     index("bookings_start_time_idx").on(t.startTime),
     check("bookings_total_amount_nonneg", sql`${t.totalAmount} >= 0`),
     check("bookings_valid_time_range", sql`${t.endTime} > ${t.startTime}`),
@@ -776,14 +818,483 @@ export const capacityRules = pgTable(
     caregiverRatio: varchar("caregiver_ratio", { length: 30 })
       .notNull()
       .default("1:4"),
+    staffCount: integer("staff_count"),
+    childrenPerStaff: integer("children_per_staff"),
+    minAgeMonths: integer("min_age_months"),
+    maxAgeMonths: integer("max_age_months"),
     isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
   },
   (t) => [
     index("capacity_rules_center_id_idx").on(t.centerId),
+    index("capacity_rules_center_age_group_idx").on(t.centerId, t.ageGroup),
     check("capacity_rules_max_children_pos", sql`${t.maxChildren} > 0`),
+    check(
+      "capacity_rules_staff_count_pos",
+      sql`${t.staffCount} IS NULL OR ${t.staffCount} > 0`
+    ),
+    check(
+      "capacity_rules_children_per_staff_pos",
+      sql`${t.childrenPerStaff} IS NULL OR ${t.childrenPerStaff} > 0`
+    ),
+    check(
+      "capacity_rules_age_months_valid",
+      sql`${t.minAgeMonths} IS NULL OR ${t.maxAgeMonths} IS NULL OR (${t.minAgeMonths} >= 0 AND ${t.maxAgeMonths} >= ${t.minAgeMonths})`
+    ),
+  ]
+);
+
+export const centerAvailabilityRules = pgTable(
+  "center_availability_rules",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "cascade" }),
+    dayOfWeek: integer("day_of_week").notNull(),
+    openTime: varchar("open_time", { length: 5 }).notNull(),
+    closeTime: varchar("close_time", { length: 5 }).notNull(),
+    isClosed: boolean("is_closed").notNull().default(false),
+    supportsOvernight: boolean("supports_overnight").notNull().default(false),
+    supportedCareTypes: jsonb("supported_care_types")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    minDurationMinutes: integer("min_duration_minutes"),
+    maxDurationMinutes: integer("max_duration_minutes"),
+    fullDayStartTime: varchar("full_day_start_time", { length: 5 }),
+    fullDayEndTime: varchar("full_day_end_time", { length: 5 }),
+    overnightStartTime: varchar("overnight_start_time", { length: 5 }),
+    overnightEndTime: varchar("overnight_end_time", { length: 5 }),
+    minAdvanceMinutes: integer("min_advance_minutes").notNull().default(0),
+    maxAdvanceDays: integer("max_advance_days"),
+    bookingCutoffMinutes: integer("booking_cutoff_minutes").notNull().default(0),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    uniqueIndex("center_avail_rules_center_day_idx").on(t.centerId, t.dayOfWeek),
+    index("center_avail_rules_active_idx").on(t.centerId, t.isActive),
+    check(
+      "center_avail_rules_day_range",
+      sql`${t.dayOfWeek} >= 0 AND ${t.dayOfWeek} <= 6`
+    ),
+    check(
+      "center_avail_rules_min_dur_pos",
+      sql`${t.minDurationMinutes} IS NULL OR ${t.minDurationMinutes} > 0`
+    ),
+    check(
+      "center_avail_rules_max_dur_valid",
+      sql`${t.maxDurationMinutes} IS NULL OR ${t.minDurationMinutes} IS NULL OR ${t.maxDurationMinutes} >= ${t.minDurationMinutes}`
+    ),
+    check(
+      "center_avail_rules_advance_nonneg",
+      sql`${t.minAdvanceMinutes} >= 0 AND ${t.bookingCutoffMinutes} >= 0`
+    ),
+    check(
+      "center_avail_rules_max_adv_pos",
+      sql`${t.maxAdvanceDays} IS NULL OR ${t.maxAdvanceDays} > 0`
+    ),
+  ]
+);
+
+export const centerAvailabilityExceptions = pgTable(
+  "center_availability_exceptions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "cascade" }),
+    startTime: timestamp("start_time", { withTimezone: true }).notNull(),
+    endTime: timestamp("end_time", { withTimezone: true }).notNull(),
+    exceptionType: varchar("exception_type", { length: 50 }).notNull(),
+    reason: text("reason").notNull(),
+    reducedCapacity: integer("reduced_capacity"),
+    specialOpenTime: varchar("special_open_time", { length: 5 }),
+    specialCloseTime: varchar("special_close_time", { length: 5 }),
+    blocksOvernight: boolean("blocks_overnight").notNull().default(false),
+    overrideMetadata: jsonb("override_metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdBy: uuid("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("center_avail_exc_center_range_idx").on(
+      t.centerId,
+      t.startTime,
+      t.endTime
+    ),
+    index("center_avail_exc_type_idx").on(t.exceptionType),
+    check(
+      "center_avail_exc_valid_range",
+      sql`${t.endTime} > ${t.startTime}`
+    ),
+    check(
+      "center_avail_exc_reduced_cap_nonneg",
+      sql`${t.reducedCapacity} IS NULL OR ${t.reducedCapacity} >= 0`
+    ),
+    check(
+      "center_avail_exc_type_valid",
+      sql`${t.exceptionType} IN ('CLOSURE', 'BLACKOUT', 'REDUCED_CAPACITY', 'SPECIAL_HOURS', 'STAFFING_SHORTAGE', 'EMERGENCY')`
+    ),
+  ]
+);
+
+export const centerBookingPolicies = pgTable(
+  "center_booking_policies",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    centerId: uuid("center_id")
+      .notNull()
+      .unique()
+      .references(() => centers.id, { onDelete: "cascade" }),
+    policyVersion: integer("policy_version").notNull().default(1),
+    currency: varchar("currency", { length: 10 }).notNull(),
+    hourlyRate: numeric("hourly_rate", { precision: 10, scale: 2 }),
+    fullDayRate: numeric("full_day_rate", { precision: 10, scale: 2 }),
+    overnightRate: numeric("overnight_rate", { precision: 10, scale: 2 }),
+    minimumCharge: numeric("minimum_charge", { precision: 10, scale: 2 })
+      .notNull()
+      .default("0.00"),
+    roundingIncrementMinutes: integer("rounding_increment_minutes")
+      .notNull()
+      .default(15),
+    fullDayWindowStart: varchar("full_day_window_start", { length: 5 }),
+    fullDayWindowEnd: varchar("full_day_window_end", { length: 5 }),
+    overnightWindowStart: varchar("overnight_window_start", { length: 5 }),
+    overnightWindowEnd: varchar("overnight_window_end", { length: 5 }),
+    checkInEarlyGraceMinutes: integer("check_in_early_grace_minutes")
+      .notNull()
+      .default(15),
+    checkInLateGraceMinutes: integer("check_in_late_grace_minutes")
+      .notNull()
+      .default(30),
+    checkOutGraceMinutes: integer("check_out_grace_minutes")
+      .notNull()
+      .default(15),
+    noShowCutoffMinutes: integer("no_show_cutoff_minutes")
+      .notNull()
+      .default(60),
+    cancellationCutoffMinutes: integer("cancellation_cutoff_minutes")
+      .notNull()
+      .default(120),
+    modificationCutoffMinutes: integer("modification_cutoff_minutes")
+      .notNull()
+      .default(120),
+    holdDurationMinutes: integer("hold_duration_minutes")
+      .notNull()
+      .default(15),
+    overnightSafetyPolicyVerified: boolean("overnight_safety_policy_verified")
+      .notNull()
+      .default(false),
+    cancellationPolicyText: text("cancellation_policy_text"),
+    updatedBy: uuid("updated_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    uniqueIndex("center_booking_policies_center_idx").on(t.centerId),
+    check("center_policy_version_pos", sql`${t.policyVersion} >= 1`),
+    check(
+      "center_policy_rates_nonneg",
+      sql`(${t.hourlyRate} IS NULL OR ${t.hourlyRate} >= 0) AND (${t.fullDayRate} IS NULL OR ${t.fullDayRate} >= 0) AND (${t.overnightRate} IS NULL OR ${t.overnightRate} >= 0) AND ${t.minimumCharge} >= 0`
+    ),
+    check(
+      "center_policy_rounding_pos",
+      sql`${t.roundingIncrementMinutes} > 0`
+    ),
+    check(
+      "center_policy_windows_nonneg",
+      sql`${t.checkInEarlyGraceMinutes} >= 0 AND ${t.checkInLateGraceMinutes} >= 0 AND ${t.checkOutGraceMinutes} >= 0 AND ${t.noShowCutoffMinutes} >= 0 AND ${t.cancellationCutoffMinutes} >= 0 AND ${t.modificationCutoffMinutes} >= 0 AND ${t.holdDurationMinutes} > 0`
+    ),
+  ]
+);
+
+export interface CaregiverShiftBreak {
+  start: string;
+  end: string;
+  reason?: string;
+}
+
+export const caregiverShifts = pgTable(
+  "caregiver_shifts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    caregiverId: uuid("caregiver_id")
+      .notNull()
+      .references(() => caregivers.id, { onDelete: "cascade" }),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "cascade" }),
+    shiftStart: timestamp("shift_start", { withTimezone: true }).notNull(),
+    shiftEnd: timestamp("shift_end", { withTimezone: true }).notNull(),
+    status: varchar("status", { length: 40 }).notNull().default("SCHEDULED"),
+    supportedAgeGroups: jsonb("supported_age_groups")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    maxConcurrentChildren: integer("max_concurrent_children").notNull(),
+    breaks: jsonb("breaks")
+      .$type<CaregiverShiftBreak[]>()
+      .notNull()
+      .default([]),
+    notes: text("notes"),
+    createdBy: uuid("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("caregiver_shifts_center_range_idx").on(
+      t.centerId,
+      t.shiftStart,
+      t.shiftEnd
+    ),
+    index("caregiver_shifts_caregiver_range_idx").on(
+      t.caregiverId,
+      t.shiftStart,
+      t.shiftEnd
+    ),
+    index("caregiver_shifts_status_idx").on(t.status),
+    check("caregiver_shifts_valid_range", sql`${t.shiftEnd} > ${t.shiftStart}`),
+    check(
+      "caregiver_shifts_max_children_pos",
+      sql`${t.maxConcurrentChildren} > 0`
+    ),
+    check(
+      "caregiver_shifts_status_valid",
+      sql`${t.status} IN ('SCHEDULED', 'ACTIVE', 'COMPLETED', 'CANCELLED', 'ABSENT')`
+    ),
+  ]
+);
+
+export const caregiverAssignments = pgTable(
+  "caregiver_assignments",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    bookingId: uuid("booking_id")
+      .notNull()
+      .references(() => bookings.id, { onDelete: "cascade" }),
+    caregiverId: uuid("caregiver_id")
+      .notNull()
+      .references(() => caregivers.id, { onDelete: "restrict" }),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "cascade" }),
+    shiftId: uuid("shift_id").references(() => caregiverShifts.id, {
+      onDelete: "set null",
+    }),
+    ageGroup: varchar("age_group", { length: 60 }).notNull(),
+    assignedStart: timestamp("assigned_start", { withTimezone: true }).notNull(),
+    assignedEnd: timestamp("assigned_end", { withTimezone: true }).notNull(),
+    status: varchar("status", { length: 40 }).notNull().default("ASSIGNED"),
+    assignedBy: uuid("assigned_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("caregiver_assign_booking_idx").on(t.bookingId),
+    index("caregiver_assign_caregiver_range_idx").on(
+      t.caregiverId,
+      t.assignedStart,
+      t.assignedEnd
+    ),
+    index("caregiver_assign_center_range_idx").on(
+      t.centerId,
+      t.assignedStart,
+      t.assignedEnd
+    ),
+    check(
+      "caregiver_assign_valid_range",
+      sql`${t.assignedEnd} > ${t.assignedStart}`
+    ),
+    check(
+      "caregiver_assign_status_valid",
+      sql`${t.status} IN ('ASSIGNED', 'ACTIVE', 'COMPLETED', 'RELEASED', 'REASSIGNMENT_REQUIRED')`
+    ),
+  ]
+);
+
+export const bookingAllocations = pgTable(
+  "booking_allocations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    bookingId: uuid("booking_id")
+      .notNull()
+      .references(() => bookings.id, { onDelete: "cascade" }),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "cascade" }),
+    ageGroup: varchar("age_group", { length: 60 }).notNull(),
+    allocationStart: timestamp("allocation_start", {
+      withTimezone: true,
+    }).notNull(),
+    allocationEnd: timestamp("allocation_end", {
+      withTimezone: true,
+    }).notNull(),
+    capacityUnits: integer("capacity_units").notNull().default(1),
+    status: varchar("status", { length: 40 }).notNull().default("CONFIRMED"),
+    holdExpiresAt: timestamp("hold_expires_at", { withTimezone: true }),
+    releasedAt: timestamp("released_at", { withTimezone: true }),
+    releaseReason: text("release_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("booking_alloc_center_range_idx").on(
+      t.centerId,
+      t.allocationStart,
+      t.allocationEnd
+    ),
+    index("booking_alloc_center_age_status_idx").on(
+      t.centerId,
+      t.ageGroup,
+      t.status
+    ),
+    index("booking_alloc_booking_status_idx").on(t.bookingId, t.status),
+    index("booking_alloc_hold_exp_idx").on(t.holdExpiresAt),
+    check(
+      "booking_alloc_valid_range",
+      sql`${t.allocationEnd} > ${t.allocationStart}`
+    ),
+    check("booking_alloc_units_pos", sql`${t.capacityUnits} > 0`),
+    check(
+      "booking_alloc_status_valid",
+      sql`${t.status} IN ('HELD', 'CONFIRMED', 'CHECKED_IN', 'RELEASED', 'EXPIRED', 'CANCELLED')`
+    ),
+  ]
+);
+
+export const attendanceEvents = pgTable(
+  "attendance_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    bookingId: uuid("booking_id")
+      .notNull()
+      .references(() => bookings.id, { onDelete: "cascade" }),
+    childId: uuid("child_id")
+      .notNull()
+      .references(() => children.id, { onDelete: "restrict" }),
+    centerId: uuid("center_id")
+      .notNull()
+      .references(() => centers.id, { onDelete: "restrict" }),
+    eventType: varchar("event_type", { length: 50 }).notNull(),
+    eventTimestamp: timestamp("event_timestamp", {
+      withTimezone: true,
+    }).notNull(),
+    performedBy: uuid("performed_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    performedByRole: varchar("performed_by_role", { length: 50 }).notNull(),
+    authorizedGuardianName: varchar("authorized_guardian_name", {
+      length: 255,
+    }),
+    authorizedGuardianRelationship: varchar("authorized_guardian_relationship", {
+      length: 100,
+    }),
+    pickupVerificationMethod: varchar("pickup_verification_method", {
+      length: 80,
+    }),
+    pickupVerified: boolean("pickup_verified").notNull().default(false),
+    notes: text("notes"),
+    correctsEventId: uuid("corrects_event_id"),
+    correctionMetadata: jsonb("correction_metadata").$type<
+      Record<string, unknown>
+    >(),
+    idempotencyKey: varchar("idempotency_key", { length: 128 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("attendance_events_booking_idx").on(t.bookingId, t.eventTimestamp),
+    index("attendance_events_center_idx").on(t.centerId, t.eventTimestamp),
+    index("attendance_events_child_idx").on(t.childId),
+    uniqueIndex("attendance_events_idempotency_idx").on(t.idempotencyKey),
+    check(
+      "attendance_events_type_valid",
+      sql`${t.eventType} IN ('CHECK_IN', 'CHECK_OUT', 'LATE_CHECK_IN', 'LATE_PICKUP', 'NO_SHOW', 'ATTENDANCE_CORRECTION')`
+    ),
+  ]
+);
+
+export const bookingNotificationOutbox = pgTable(
+  "booking_notification_outbox",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    bookingId: uuid("booking_id")
+      .notNull()
+      .references(() => bookings.id, { onDelete: "cascade" }),
+    recipientUserId: uuid("recipient_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    recipientEmail: varchar("recipient_email", { length: 255 }),
+    eventType: varchar("event_type", { length: 80 }).notNull(),
+    channel: varchar("channel", { length: 40 })
+      .notNull()
+      .default("IN_APP_AND_EMAIL"),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: varchar("status", { length: 30 }).notNull().default("PENDING"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    idempotencyKey: varchar("idempotency_key", { length: 160 }).notNull(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    uniqueIndex("booking_notif_outbox_idemp_idx").on(t.idempotencyKey),
+    index("booking_notif_outbox_status_idx").on(t.status, t.createdAt),
+    index("booking_notif_outbox_booking_idx").on(t.bookingId),
+    check(
+      "booking_notif_outbox_status_valid",
+      sql`${t.status} IN ('PENDING', 'DELIVERED', 'FAILED')`
+    ),
   ]
 );
 
@@ -983,6 +1494,17 @@ export type Child = typeof children.$inferSelect;
 export type Booking = typeof bookings.$inferSelect;
 export type BookingStatusHistoryItem = typeof bookingStatusHistory.$inferSelect;
 export type CapacityRule = typeof capacityRules.$inferSelect;
+export type CenterAvailabilityRule =
+  typeof centerAvailabilityRules.$inferSelect;
+export type CenterAvailabilityException =
+  typeof centerAvailabilityExceptions.$inferSelect;
+export type CenterBookingPolicy = typeof centerBookingPolicies.$inferSelect;
+export type CaregiverShift = typeof caregiverShifts.$inferSelect;
+export type CaregiverAssignment = typeof caregiverAssignments.$inferSelect;
+export type BookingAllocation = typeof bookingAllocations.$inferSelect;
+export type AttendanceEvent = typeof attendanceEvents.$inferSelect;
+export type BookingNotificationOutboxItem =
+  typeof bookingNotificationOutbox.$inferSelect;
 export type SafetyIncident = typeof safetyIncidents.$inferSelect;
 export type IncidentActivityItem = typeof incidentActivity.$inferSelect;
 export type Dispute = typeof disputes.$inferSelect;

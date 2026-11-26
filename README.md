@@ -82,10 +82,35 @@ Migrations are stored in `drizzle/` and are **never auto-applied** during applic
 | `bun run lint` | ESLint across the repository |
 | `bun run test:admin` | Admin Portal auth, RBAC, verification, expiry, evidence review, HTTP 413 bounds, SMTP & runtime config tests |
 | `bun run test:documents` | S3 SigV4 storage adapter, fail-closed production guards, DB-failure orphan compensation, local-to-S3 migration, and ClamAV `zINSTREAM` TCP scanning tests |
+| `bun run test:availability` | Phase 3 availability, hourly/full-day/overnight schedules, IANA timezones, DST gaps/fall-back, blackouts, age-group limits & privacy tests |
+| `bun run test:booking` | Phase 3 booking engine, decimal-safe pricing snapshots, idempotency, cancellation, atomic rescheduling & API RBAC security tests |
+| `bun run test:scheduling` | Phase 3 caregiver verification eligibility, shift conflicts, break gaps, ratio enforcement & non-destructive reassignment flagging tests |
+| `bun run test:attendance` | Phase 3 check-in, authorized check-out, overdue physical occupancy safety, late pickup, overnight checkout & append-only corrections tests |
 | `bun run test:pg` | Live PostgreSQL transaction isolation, rollback, row-lock contention, and audit atomicity suite (requires `TEST_DATABASE_URL`) |
+| `bun run test:concurrency` | Live PostgreSQL Phase 3 simultaneous-slot booking race, overnight overlap, rollback & atomic reschedule concurrency suite (requires `TEST_DATABASE_URL`) |
 | `bun run build` (or `./node_modules/.bin/next build --webpack`) | Next.js production build |
 
-> **CI Enforcement:** In GitHub Actions (`.github/workflows/ci.yml`), `CI=true` and `REQUIRE_PG_TESTS=true` are set so `tests/postgres-transaction.test.ts` fails hard instead of skipping if PostgreSQL is unreachable. Never point `TEST_DATABASE_URL` at production `DATABASE_URL` — `config/db.tsx` explicitly rejects identical URLs when `NODE_ENV=test`.
+> **CI Enforcement:** In GitHub Actions (`.github/workflows/ci.yml`), `CI=true` and `REQUIRE_PG_TESTS=true` are set so `tests/postgres-transaction.test.ts` and `tests/capacity-concurrency.test.ts` fail hard instead of skipping if PostgreSQL is unreachable. Never point `TEST_DATABASE_URL` at production `DATABASE_URL` — `config/db.tsx` explicitly rejects identical URLs when `NODE_ENV=test`.
+
+---
+
+## 1b. Phase 3 Real-Time Availability, Booking Engine & Attendance
+
+### Modular Architecture
+
+- `server/services/timezone.utils.ts` — Explicit IANA timezone validation, UTC ↔ local wall-time resolution, DST spring-forward gap rejection, DST fall-back ambiguity detection, cross-midnight local-day interval decomposition, and half-open `[start, end)` overlap semantics.
+- `server/services/booking-pricing.service.ts` — Integer minor-unit (`bigint`) decimal-safe pricing for `HOURLY`, `FULL_DAY`, and `OVERNIGHT` bookings with rounding increments, minimum charges, explicit ISO-4217 currency, and immutable `pricingSnapshot` locked on confirmation. Scheduling never marks bookings `PAID`.
+- `server/services/capacity.service.ts` — Deterministic PostgreSQL transaction-scoped advisory locking (`pg_advisory_xact_lock(int4, int4)` + `SELECT ... FOR UPDATE`), sweep-line peak-concurrency allocation counting across half-open intervals, age-group vs centre capacity rules, operational exceptions, DB-backed hold expiration, and read-only historical migration impact inspection (`GET /api/v1/admin/bookings/diagnostics/migration-impact`).
+- `server/services/caregiver-scheduling.service.ts` — Strict verified/active/non-expired caregiver shift scheduling, overlap conflict protection, break-gap detection, ratio supervision coverage, and non-destructive booking reassignment flagging when caregiver shifts change.
+- `server/services/availability.service.ts` — 13-point interval availability calculation covering provider/centre approval, explicit IANA timezone, explicit policy, overnight safety verification, closures/blackouts, age-group capacity, sweep-line overlaps, and verified caregiver shift ratios without leaking child or caregiver PII.
+- `server/services/booking.service.ts` — Single authoritative transactional booking creation, confirmation, rejection, cancellation, expiry, no-show, and atomic rescheduling engine with `Idempotency-Key` support and transactional notification outbox (`booking_notification_outbox`).
+- `server/services/attendance.service.ts` — Authorized check-in, verified-pickup check-out, overdue physical occupancy tracking (occupancy is never auto-released when scheduled `endTime` passes), late pickup tracking, overnight checkout, and append-only audited attendance corrections.
+
+### Concurrency Strategy & Limitations
+
+- All booking writes (`create`, `confirm`, `reschedule`, `cancel`, `reject`, `check-in`, `check-out`, `capacity-rules`, `availability-exceptions`, `caregiver-shifts`) acquire deterministic centre-scoped PostgreSQL advisory locks (`pg_advisory_xact_lock`) sorted by `centerId` plus `FOR UPDATE` row locks inside a genuine Neon WebSocket `Pool` PostgreSQL transaction.
+- Cached or polled availability is strictly advisory (`transactionalRevalidationRequired: true`); final capacity and staffing are always re-checked inside the confirmation transaction.
+- **Scale note:** Per-centre advisory locking serializes concurrent writes within the *same* centre cleanly with zero deadlocks while allowing full parallelism across different centres. Very high single-centre write contention (hundreds of concurrent checkouts per second at one centre) can be further partitioned by `(centerId, localDate)` if future scale warrants it.
 
 ---
 

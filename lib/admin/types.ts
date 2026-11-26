@@ -13,13 +13,58 @@ export type AdminPermission =
   | "documents:upload"
   | "documents:scan"
   | "centers:manage"
+  | "availability:read"
+  | "availability:manage"
+  | "caregivers:schedule"
   | "bookings:read"
   | "bookings:manage"
+  | "attendance:read"
+  | "attendance:manage"
   | "incidents:read"
   | "incidents:manage"
   | "reports:read"
   | "audit:read"
   | "settings:manage";
+
+export type CareType = "HOURLY" | "FULL_DAY" | "OVERNIGHT";
+
+export type AvailabilityExceptionType =
+  | "CLOSURE"
+  | "BLACKOUT"
+  | "REDUCED_CAPACITY"
+  | "SPECIAL_HOURS"
+  | "STAFFING_SHORTAGE"
+  | "EMERGENCY";
+
+export type CaregiverShiftStatus =
+  | "SCHEDULED"
+  | "ACTIVE"
+  | "COMPLETED"
+  | "CANCELLED"
+  | "ABSENT";
+
+export type CaregiverAssignmentStatus =
+  | "ASSIGNED"
+  | "ACTIVE"
+  | "COMPLETED"
+  | "RELEASED"
+  | "REASSIGNMENT_REQUIRED";
+
+export type BookingAllocationStatus =
+  | "HELD"
+  | "CONFIRMED"
+  | "CHECKED_IN"
+  | "RELEASED"
+  | "EXPIRED"
+  | "CANCELLED";
+
+export type AttendanceEventType =
+  | "CHECK_IN"
+  | "CHECK_OUT"
+  | "LATE_CHECK_IN"
+  | "LATE_PICKUP"
+  | "NO_SHOW"
+  | "ATTENDANCE_CORRECTION";
 
 export type VerificationStatus =
   | "NOT_SUBMITTED"

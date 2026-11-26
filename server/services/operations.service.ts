@@ -5,7 +5,6 @@ import {
   adminProfiles,
   adminSessions,
   bookings,
-  bookingStatusHistory,
   capacityRules,
   caregivers,
   caregiverVerifications,
@@ -43,6 +42,10 @@ import {
 import { createSignedDocumentAccessToken } from "../security/crypto";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
+import {
+  getEnrichedBookingById,
+  transitionBookingStatusUnified,
+} from "./booking.service";
 import { isMalwareScannerConfigured } from "./document-scanner.service";
 import {
   ALLOWED_DOCUMENT_MIME_TYPES,
@@ -1783,7 +1786,10 @@ export async function listAdminCenters(filters: {
         email: c.email,
         ageGroupsSupported: c.ageGroupsSupported,
         operatingHours: c.operatingHours,
+        timezone: c.timezone ?? null,
         is24x7: c.is24x7,
+        overnightEnabled: c.overnightEnabled ?? false,
+        currency: c.currency ?? null,
         approvedCapacity: c.approvedCapacity,
         currentOccupancy: c.currentOccupancy,
         hourlyRate: c.hourlyRate,
@@ -4196,8 +4202,11 @@ export async function listAdminBookings(filters: {
   status?: string;
   centerId?: string;
   providerId?: string;
+  careType?: string;
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
 }) {
-
   const [allBookings, allUsers, allCenters, allProviders, allChildren, allDisputes] =
     await Promise.all([
       db.select().from(bookings).orderBy(desc(bookings.createdAt)),
@@ -4213,6 +4222,12 @@ export async function listAdminBookings(filters: {
   const providerMap = new Map(allProviders.map((p) => [p.id, p]));
   const childMap = new Map(allChildren.map((ch) => [ch.id, ch]));
   const search = (filters.search || "").trim().toLowerCase();
+  const rangeStart = filters.startDate ? new Date(filters.startDate) : null;
+  const rangeEnd = filters.endDate ? new Date(filters.endDate) : null;
+  const maxItems =
+    filters.limit && Number.isFinite(filters.limit)
+      ? Math.min(500, Math.max(1, filters.limit))
+      : 200;
 
   return allBookings
     .filter((b) => {
@@ -4237,6 +4252,27 @@ export async function listAdminBookings(filters: {
       ) {
         return false;
       }
+      if (
+        filters.careType &&
+        filters.careType !== "ALL" &&
+        b.careType.toUpperCase() !== filters.careType.toUpperCase()
+      ) {
+        return false;
+      }
+      if (
+        rangeStart &&
+        !Number.isNaN(rangeStart.getTime()) &&
+        b.endTime.getTime() <= rangeStart.getTime()
+      ) {
+        return false;
+      }
+      if (
+        rangeEnd &&
+        !Number.isNaN(rangeEnd.getTime()) &&
+        b.startTime.getTime() >= rangeEnd.getTime()
+      ) {
+        return false;
+      }
       if (search) {
         const parentName = userMap.get(b.parentId)?.name.toLowerCase() ?? "";
         const centerName = centerMap.get(b.centerId)?.name.toLowerCase() ?? "";
@@ -4250,6 +4286,7 @@ export async function listAdminBookings(filters: {
       }
       return true;
     })
+    .slice(0, maxItems)
     .map((b) => {
       const center = centerMap.get(b.centerId);
       const provider = providerMap.get(b.providerId);
@@ -4266,11 +4303,13 @@ export async function listAdminBookings(filters: {
         parentId: b.parentId,
         parentName: parent?.name ?? "Registered Parent",
         parentEmail: parent?.email ?? "",
-        childAgeGroup: child?.ageGroup ?? "Toddler (1-3y)",
+        childId: b.childId,
+        childAgeGroup: b.ageGroup ?? child?.ageGroup ?? "General",
         providerId: b.providerId,
         providerName: provider?.organizationName ?? "Unknown Provider",
         centerId: b.centerId,
         centerName: center?.name ?? "Unknown Centre",
+        centerTimezone: center?.timezone ?? null,
         centerCapacity: center?.approvedCapacity ?? 0,
         centerOccupancy: center?.currentOccupancy ?? 0,
         capacityWarning,
@@ -4279,9 +4318,14 @@ export async function listAdminBookings(filters: {
         startTime: b.startTime.toISOString(),
         endTime: b.endTime.toISOString(),
         totalAmount: b.totalAmount,
+        currency: b.currency ?? center?.currency ?? null,
         paymentStatus: b.paymentStatus,
         hasConflict: b.hasConflict || capacityWarning,
+        staffingFlagged: b.staffingFlagged ?? false,
+        staffingFlagReason: b.staffingFlagReason ?? null,
         cancellationReason: b.cancellationReason,
+        checkedInAt: b.checkedInAt?.toISOString() ?? null,
+        checkedOutAt: b.checkedOutAt?.toISOString() ?? null,
         disputesCount: bookingDisputes.length,
         allowedTransitions: ALLOWED_BOOKING_TRANSITIONS[b.status] ?? [],
         createdAt: b.createdAt.toISOString(),
@@ -4290,97 +4334,11 @@ export async function listAdminBookings(filters: {
 }
 
 export async function getAdminBookingById(bookingId: string) {
-
-  const [booking] = await db
-    .select()
-    .from(bookings)
-    .where(eq(bookings.id, bookingId))
-    .limit(1);
-
-  if (!booking) {
-    throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
-  }
-
-  const [historyRows, disputeRows, allUsers, centerRows, providerRows, childRows] =
-    await Promise.all([
-      db
-        .select()
-        .from(bookingStatusHistory)
-        .where(eq(bookingStatusHistory.bookingId, booking.id))
-        .orderBy(desc(bookingStatusHistory.createdAt)),
-      db.select().from(disputes).where(eq(disputes.bookingId, booking.id)),
-      db.select().from(users),
-      db.select().from(centers).where(eq(centers.id, booking.centerId)).limit(1),
-      db
-        .select()
-        .from(providers)
-        .where(eq(providers.id, booking.providerId))
-        .limit(1),
-      db
-        .select()
-        .from(children)
-        .where(eq(children.id, booking.childId))
-        .limit(1),
-    ]);
-
-  const userMap = new Map(allUsers.map((u) => [u.id, u]));
-  const center = centerRows[0] ?? null;
-  const provider = providerRows[0] ?? null;
-  const child = childRows[0] ?? null;
-  const parent = userMap.get(booking.parentId);
-
-  return {
-    ...booking,
-    startTime: booking.startTime.toISOString(),
-    endTime: booking.endTime.toISOString(),
-    createdAt: booking.createdAt.toISOString(),
-    updatedAt: booking.updatedAt.toISOString(),
-    parent: parent
-      ? { id: parent.id, name: parent.name, email: parent.email, phone: parent.phone }
-      : null,
-    childSummary: child
-      ? {
-          id: child.id,
-          displayInitial: `${child.firstName.charAt(0)}.`,
-          ageGroup: child.ageGroup,
-          ageMonths: child.ageMonths,
-        }
-      : null,
-    center: center
-      ? {
-          id: center.id,
-          name: center.name,
-          city: center.city,
-          approvedCapacity: center.approvedCapacity,
-          currentOccupancy: center.currentOccupancy,
-        }
-      : null,
-    provider: provider
-      ? { id: provider.id, organizationName: provider.organizationName }
-      : null,
-    allowedTransitions: ALLOWED_BOOKING_TRANSITIONS[booking.status] ?? [],
-    history: historyRows.map((h) => ({
-      id: h.id,
-      fromStatus: h.fromStatus,
-      toStatus: h.toStatus,
-      changedByName: h.changedBy ? userMap.get(h.changedBy)?.name ?? "System" : "System",
-      reason: h.reason,
-      createdAt: h.createdAt.toISOString(),
-    })),
-    disputes: disputeRows.map((d) => ({
-      id: d.id,
-      disputeReference: d.disputeReference,
-      reason: d.reason,
-      description: d.description,
-      status: d.status,
-      resolutionNotes: d.resolutionNotes,
-      createdAt: d.createdAt.toISOString(),
-    })),
-  };
+  return getEnrichedBookingById(bookingId);
 }
 
 export async function getAdminBookingHistory(bookingId: string) {
-  const details = await getAdminBookingById(bookingId);
+  const details = await getEnrichedBookingById(bookingId);
   return details.history;
 }
 
@@ -4392,134 +4350,7 @@ export async function transitionAdminBookingStatus(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
-  const bookingId = await db.transaction(async (tx) => {
-    const [booking] = await executeWithRowLock(
-      tx
-        .select()
-        .from(bookings)
-        .where(eq(bookings.id, params.bookingId))
-        .limit(1)
-    );
-
-    if (!booking) {
-      throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
-    }
-
-    const allowed = ALLOWED_BOOKING_TRANSITIONS[booking.status] ?? [];
-    if (!allowed.includes(params.toStatus)) {
-      throw new AdminAuthError(
-        "INVALID_BOOKING_STATE_TRANSITION",
-        `Invalid booking state transition from ${booking.status} to ${params.toStatus}. Allowed transitions: ${allowed.join(", ") || "none"}.`,
-        400
-      );
-    }
-
-    const [center] = await tx
-      .select()
-      .from(centers)
-      .where(eq(centers.id, booking.centerId))
-      .limit(1);
-
-    if (!center) {
-      throw new AdminAuthError("CENTER_NOT_FOUND", "Centre not found.", 404);
-    }
-
-    // Prevent suspended, rejected, or unverified centres from accepting or confirming bookings
-    if (params.toStatus === "CONFIRMED" || params.toStatus === "CHECKED_IN") {
-      if (
-        center.listingStatus !== "ACTIVE" ||
-        center.verificationStatus !== "APPROVED"
-      ) {
-        throw new AdminAuthError(
-          "CENTER_UNAVAILABLE_FOR_BOOKING",
-          `Cannot confirm or check in booking: ${center.name} is not an active, approved centre (listingStatus=${center.listingStatus}, verificationStatus=${center.verificationStatus}).`,
-          400
-        );
-      }
-
-      const [centerProvider] = await tx
-        .select()
-        .from(providers)
-        .where(eq(providers.id, center.providerId))
-        .limit(1);
-
-      if (
-        !centerProvider ||
-        centerProvider.verificationStatus !== "APPROVED" ||
-        !centerProvider.subscriptionActive
-      ) {
-        throw new AdminAuthError(
-          "CENTER_UNAVAILABLE_FOR_BOOKING",
-          `Cannot confirm or check in booking: parent provider for ${center.name} is not active and approved.`,
-          400
-        );
-      }
-    }
-
-    // Enforce childcare capacity constraint when confirming or checking in
-    if (
-      (params.toStatus === "CONFIRMED" || params.toStatus === "CHECKED_IN") &&
-      booking.status === "REQUESTED" &&
-      center.currentOccupancy >= center.approvedCapacity
-    ) {
-      throw new AdminAuthError(
-        "CAPACITY_LIMIT_EXCEEDED",
-        `Cannot confirm booking: ${center.name} is at full approved capacity (${center.currentOccupancy}/${center.approvedCapacity}).`,
-        400
-      );
-    }
-
-    const now = new Date();
-    const updatedBookings = await tx
-      .update(bookings)
-      .set({
-        status: params.toStatus,
-        cancellationReason:
-          params.toStatus === "CANCELLED" || params.toStatus === "REJECTED"
-            ? params.reason
-            : booking.cancellationReason,
-        updatedAt: now,
-      })
-      .where(and(eq(bookings.id, booking.id), eq(bookings.status, booking.status)))
-      .returning({ id: bookings.id });
-
-    if (updatedBookings.length === 0) {
-      throw new AdminAuthError(
-        "BOOKING_TRANSITION_CONFLICT",
-        "Concurrent booking status transition detected.",
-        409
-      );
-    }
-
-    await tx.insert(bookingStatusHistory).values({
-      bookingId: booking.id,
-      fromStatus: booking.status,
-      toStatus: params.toStatus,
-      changedBy: params.admin.id,
-      reason: params.reason,
-      createdAt: now,
-    });
-
-    await recordAdminAuditLog(
-      {
-        adminUserId: params.admin.id,
-        adminEmail: params.admin.email,
-        action: "BOOKING_STATUS_TRANSITIONED",
-        entityType: "BOOKING",
-        entityId: booking.id,
-        summary: `Transitioned booking ${booking.bookingReference} from ${booking.status} to ${params.toStatus}. Reason: ${params.reason}`,
-        previousState: { status: booking.status },
-        newState: { status: params.toStatus, reason: params.reason },
-        ipAddress: params.ipAddress,
-        userAgent: params.userAgent,
-      },
-      tx
-    );
-
-    return booking.id;
-  });
-
-  return getAdminBookingById(bookingId);
+  return transitionBookingStatusUnified(params);
 }
 
 // ==========================================

@@ -16,6 +16,10 @@ export function StatusPill({ status }: { status: string }) {
       "VERIFIED",
       "PAID",
       "CLEAN",
+      "SCHEDULED",
+      "CHECK_IN",
+      "CHECK_OUT",
+      "ASSIGNED",
     ].includes(normalized)
   ) {
     colorClass =
@@ -34,6 +38,12 @@ export function StatusPill({ status }: { status: string }) {
       "SUBMITTED",
       "MEDIUM",
       "OPEN",
+      "HELD",
+      "LATE_CHECK_IN",
+      "LATE_PICKUP",
+      "ATTENDANCE_CORRECTION",
+      "REDUCED_CAPACITY",
+      "SPECIAL_HOURS",
     ].includes(normalized)
   ) {
     colorClass =
@@ -52,6 +62,12 @@ export function StatusPill({ status }: { status: string }) {
       "INFECTED",
       "ERROR",
       "QUARANTINED",
+      "ABSENT",
+      "CLOSURE",
+      "BLACKOUT",
+      "EMERGENCY",
+      "STAFFING_SHORTAGE",
+      "REASSIGNMENT_REQUIRED",
     ].includes(normalized)
   ) {
     colorClass =

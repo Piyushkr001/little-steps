@@ -6,6 +6,17 @@ import {
   approveCenterVerificationSchema,
   approveVerificationDocumentSchema,
   approveVerificationSchema,
+  assignCaregiverSchema,
+  attendanceCorrectionSchema,
+  availabilityQuerySchema,
+  cancelBookingSchema,
+  checkInChildSchema,
+  checkOutChildSchema,
+  confirmBookingSchema,
+  createAvailabilityExceptionSchema,
+  createBookingSchema,
+  createCaregiverShiftSchema,
+  rejectBookingSchema,
   rejectCaregiverVerificationSchema,
   rejectCenterVerificationSchema,
   rejectVerificationDocumentSchema,
@@ -13,13 +24,18 @@ import {
   requestCenterDocumentsSchema,
   requestDocumentsSchema,
   requestOtpSchema,
+  rescheduleBookingSchema,
   resendOtpSchema,
   updateBookingStatusSchema,
+  updateCaregiverShiftSchema,
   updateCenterStatusSchema,
   updateIncidentStatusSchema,
   updatePlatformSettingsSchema,
   updateUserStatusSchema,
   uploadVerificationDocumentSchema,
+  upsertAvailabilityRulesSchema,
+  upsertBookingPolicySchema,
+  upsertCapacityRulesSchema,
   verifyOtpSchema,
 } from "../lib/admin/validation";
 import { AdminMailDeliveryError } from "./mail/nodemailer";
@@ -42,6 +58,47 @@ import {
   verifyAdminOtpAndCreateSession,
 } from "./services/admin-auth.service";
 import { recordAdminAuditLog } from "./services/audit.service";
+import {
+  checkInChild,
+  checkOutChild,
+  getBookingAttendanceHistory,
+  getCenterAttendanceSummary,
+  recordAttendanceCorrection,
+} from "./services/attendance.service";
+import {
+  checkCenterAvailability,
+  getCenterAvailabilitySlots,
+  getCenterCapacityOverview,
+} from "./services/availability.service";
+import {
+  cancelBooking,
+  confirmBooking,
+  createBooking,
+  getBookingQuote,
+  listBookingAllocations,
+  rejectBooking,
+  rescheduleBooking,
+} from "./services/booking.service";
+import {
+  createCenterAvailabilityException,
+  getCenterAvailabilityRules,
+  getCenterBookingPolicy,
+  getCenterCapacityRules,
+  getCenterCapacityUtilization,
+  inspectPhase3HistoricalBookingImpact,
+  listCenterAvailabilityExceptions,
+  upsertCenterAvailabilityRules,
+  upsertCenterBookingPolicy,
+  upsertCenterCapacityRules,
+} from "./services/capacity.service";
+import {
+  assignCaregiverToBooking,
+  cancelCaregiverShift,
+  createCaregiverShift,
+  getCenterCaregiverCoverage,
+  listCaregiverShifts,
+  updateCaregiverShift,
+} from "./services/caregiver-scheduling.service";
 import { validateRuntimeConfiguration } from "./config/runtime-config";
 import {
   getAdminDashboardActivity,
@@ -1162,8 +1219,505 @@ export async function dispatchAdminApiRequest(
     }
 
     // ==========================================
-    // 6. Booking Oversight Endpoints (`bookings:read` / `bookings:manage`)
+    // 5b. Phase 3 Availability, Capacity, Caregiver Scheduling & Attendance Endpoints
     // ==========================================
+
+    const headerIdempotencyKey =
+      req.headers["idempotency-key"]?.trim() ||
+      req.headers["x-idempotency-key"]?.trim() ||
+      undefined;
+
+    const parseIsoQueryDate = (
+      raw: string | undefined,
+      fieldName: string,
+      fallback?: Date
+    ): Date => {
+      if (!raw) {
+        if (fallback) return fallback;
+        throw new AdminAuthError(
+          "MISSING_QUERY_PARAMETER",
+          `Query parameter '${fieldName}' is required (ISO-8601 datetime).`,
+          400
+        );
+      }
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) {
+        throw new AdminAuthError(
+          "INVALID_QUERY_DATE",
+          `Query parameter '${fieldName}' must be a valid ISO-8601 datetime.`,
+          400
+        );
+      }
+      return d;
+    };
+
+    // Availability Search: GET /availability/centers/:centerId
+    if (
+      method === "GET" &&
+      req.segments[0] === "availability" &&
+      req.segments[1] === "centers" &&
+      req.segments.length === 3
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const rate = await checkRateLimit(`avail-read:${admin.id}`, 120, 60_000);
+      if (!rate.allowed) {
+        return {
+          status: 429,
+          body: {
+            success: false,
+            error: {
+              code: "RATE_LIMIT_EXCEEDED",
+              message: "Too many availability search requests. Please retry shortly.",
+            },
+          },
+        };
+      }
+      const parsed = availabilityQuerySchema.parse({
+        startTime: req.query.startTime,
+        endTime: req.query.endTime,
+        careType: req.query.careType,
+        ageGroup: req.query.ageGroup,
+        childrenCount: req.query.childrenCount ?? 1,
+        requiredCertifications: req.query.requiredCertifications
+          ? req.query.requiredCertifications.split(",").map((s) => s.trim()).filter(Boolean)
+          : undefined,
+      });
+      const result = await checkCenterAvailability({
+        centerId: req.segments[2]!,
+        startTime: new Date(parsed.startTime),
+        endTime: new Date(parsed.endTime),
+        careType: parsed.careType,
+        ageGroup: parsed.ageGroup,
+        childrenCount: parsed.childrenCount,
+        requiredCertifications: parsed.requiredCertifications,
+      });
+      return { status: 200, body: { success: true, data: result } };
+    }
+
+    // Availability Slots: GET /availability/centers/:centerId/slots
+    if (
+      method === "GET" &&
+      req.segments[0] === "availability" &&
+      req.segments[1] === "centers" &&
+      req.segments.length === 4 &&
+      req.segments[3] === "slots"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const rate = await checkRateLimit(`avail-slots:${admin.id}`, 60, 60_000);
+      if (!rate.allowed) {
+        return {
+          status: 429,
+          body: {
+            success: false,
+            error: {
+              code: "RATE_LIMIT_EXCEEDED",
+              message: "Too many availability slot search requests.",
+            },
+          },
+        };
+      }
+      const careType = (req.query.careType || "HOURLY").toUpperCase();
+      if (!["HOURLY", "FULL_DAY", "OVERNIGHT"].includes(careType)) {
+        throw new AdminAuthError(
+          "UNSUPPORTED_CARE_TYPE",
+          "careType must be HOURLY, FULL_DAY, or OVERNIGHT.",
+          400
+        );
+      }
+      if (!req.query.date || !req.query.ageGroup) {
+        throw new AdminAuthError(
+          "MISSING_QUERY_PARAMETER",
+          "Query parameters 'date' (YYYY-MM-DD) and 'ageGroup' are required.",
+          400
+        );
+      }
+      const result = await getCenterAvailabilitySlots({
+        centerId: req.segments[2]!,
+        date: req.query.date,
+        days: req.query.days ? Number(req.query.days) : 1,
+        careType: careType as "HOURLY" | "FULL_DAY" | "OVERNIGHT",
+        ageGroup: req.query.ageGroup,
+        slotDurationMinutes: req.query.slotDurationMinutes
+          ? Number(req.query.slotDurationMinutes)
+          : 60,
+        childrenCount: req.query.childrenCount
+          ? Number(req.query.childrenCount)
+          : 1,
+      });
+      return { status: 200, body: { success: true, data: result } };
+    }
+
+    // Availability Capacity Summary: GET /availability/centers/:centerId/capacity
+    if (
+      method === "GET" &&
+      req.segments[0] === "availability" &&
+      req.segments[1] === "centers" &&
+      req.segments.length === 4 &&
+      req.segments[3] === "capacity"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const now = new Date();
+      const startTime = parseIsoQueryDate(req.query.startTime, "startTime", now);
+      const endTime = parseIsoQueryDate(
+        req.query.endTime,
+        "endTime",
+        new Date(startTime.getTime() + 24 * 3600_000)
+      );
+      const result = await getCenterCapacityOverview({
+        centerId: req.segments[2]!,
+        startTime,
+        endTime,
+      });
+      return { status: 200, body: { success: true, data: result } };
+    }
+
+    // Center Capacity Rules: GET / PATCH /centers/:id/capacity-rules
+    if (
+      method === "GET" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "capacity-rules"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const data = await getCenterCapacityRules(req.segments[1]!);
+      return { status: 200, body: { success: true, data } };
+    }
+
+    if (
+      method === "PATCH" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "capacity-rules"
+    ) {
+      await requireAdminPermission(admin, "availability:manage", req, routeKey);
+      const parsed = upsertCapacityRulesSchema.parse(req.body);
+      const updated = await upsertCenterCapacityRules({
+        centerId: req.segments[1]!,
+        rules: parsed.rules,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Centre capacity rules updated.",
+          data: updated,
+        },
+      };
+    }
+
+    // Center Capacity Utilization: GET /centers/:id/capacity-utilization
+    if (
+      method === "GET" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "capacity-utilization"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const now = new Date();
+      const startTime = parseIsoQueryDate(req.query.startTime, "startTime", now);
+      const endTime = parseIsoQueryDate(
+        req.query.endTime,
+        "endTime",
+        new Date(startTime.getTime() + 24 * 3600_000)
+      );
+      const data = await getCenterCapacityUtilization({
+        centerId: req.segments[1]!,
+        startTime,
+        endTime,
+      });
+      return { status: 200, body: { success: true, data } };
+    }
+
+    // Center Availability Rules: GET / PATCH /centers/:id/availability-rules
+    if (
+      method === "GET" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "availability-rules"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const data = await getCenterAvailabilityRules(req.segments[1]!);
+      return { status: 200, body: { success: true, data } };
+    }
+
+    if (
+      method === "PATCH" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "availability-rules"
+    ) {
+      await requireAdminPermission(admin, "availability:manage", req, routeKey);
+      const parsed = upsertAvailabilityRulesSchema.parse(req.body);
+      const updated = await upsertCenterAvailabilityRules({
+        centerId: req.segments[1]!,
+        timezone: parsed.timezone,
+        overnightEnabled: parsed.overnightEnabled,
+        rules: parsed.rules,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Centre availability rules updated.",
+          data: updated,
+        },
+      };
+    }
+
+    // Center Availability Exceptions: GET / POST /centers/:id/availability-exceptions
+    if (
+      method === "GET" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "availability-exceptions"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const data = await listCenterAvailabilityExceptions({
+        centerId: req.segments[1]!,
+        startTime: req.query.startTime
+          ? parseIsoQueryDate(req.query.startTime, "startTime")
+          : undefined,
+        endTime: req.query.endTime
+          ? parseIsoQueryDate(req.query.endTime, "endTime")
+          : undefined,
+      });
+      return { status: 200, body: { success: true, data } };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "availability-exceptions"
+    ) {
+      await requireAdminPermission(admin, "availability:manage", req, routeKey);
+      const parsed = createAvailabilityExceptionSchema.parse(req.body);
+      const result = await createCenterAvailabilityException({
+        centerId: req.segments[1]!,
+        startTime: new Date(parsed.startTime),
+        endTime: new Date(parsed.endTime),
+        exceptionType: parsed.exceptionType,
+        reason: parsed.reason,
+        reducedCapacity: parsed.reducedCapacity,
+        specialOpenTime: parsed.specialOpenTime,
+        specialCloseTime: parsed.specialCloseTime,
+        blocksOvernight: parsed.blocksOvernight,
+        overrideMetadata: parsed.overrideMetadata,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message: "Operational availability exception created.",
+          data: result,
+        },
+      };
+    }
+
+    // Center Booking Policy & Pricing: GET / PATCH /centers/:id/booking-policy
+    if (
+      method === "GET" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "booking-policy"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const data = await getCenterBookingPolicy(req.segments[1]!);
+      return { status: 200, body: { success: true, data } };
+    }
+
+    if (
+      method === "PATCH" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "booking-policy"
+    ) {
+      await requireAdminPermission(admin, "availability:manage", req, routeKey);
+      const parsed = upsertBookingPolicySchema.parse(req.body);
+      const saved = await upsertCenterBookingPolicy({
+        centerId: req.segments[1]!,
+        ...parsed,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Centre booking and pricing policy saved.",
+          data: saved,
+        },
+      };
+    }
+
+    // Center Caregiver Coverage: GET /centers/:id/caregiver-coverage
+    if (
+      method === "GET" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "caregiver-coverage"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const now = new Date();
+      const startTime = parseIsoQueryDate(req.query.startTime, "startTime", now);
+      const endTime = parseIsoQueryDate(
+        req.query.endTime,
+        "endTime",
+        new Date(startTime.getTime() + 7 * 24 * 3600_000)
+      );
+      const data = await getCenterCaregiverCoverage({
+        centerId: req.segments[1]!,
+        startTime,
+        endTime,
+      });
+      return { status: 200, body: { success: true, data } };
+    }
+
+    // Center Attendance Summary: GET /centers/:id/attendance
+    if (
+      method === "GET" &&
+      req.segments[0] === "centers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "attendance"
+    ) {
+      await requireAdminPermission(admin, "attendance:read", req, routeKey);
+      const data = await getCenterAttendanceSummary({
+        centerId: req.segments[1]!,
+      });
+      return { status: 200, body: { success: true, data } };
+    }
+
+    // Caregiver Shifts: GET / POST /caregivers/:id/shifts
+    if (
+      method === "GET" &&
+      req.segments[0] === "caregivers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "shifts"
+    ) {
+      await requireAdminPermission(admin, "availability:read", req, routeKey);
+      const data = await listCaregiverShifts({
+        caregiverId: req.segments[1]!,
+        startTime: req.query.startTime
+          ? parseIsoQueryDate(req.query.startTime, "startTime")
+          : undefined,
+        endTime: req.query.endTime
+          ? parseIsoQueryDate(req.query.endTime, "endTime")
+          : undefined,
+      });
+      return { status: 200, body: { success: true, data } };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "caregivers" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "shifts"
+    ) {
+      await requireAdminPermission(admin, "caregivers:schedule", req, routeKey);
+      const parsed = createCaregiverShiftSchema.parse(req.body);
+      const shift = await createCaregiverShift({
+        caregiverId: req.segments[1]!,
+        centerId: parsed.centerId,
+        shiftStart: new Date(parsed.shiftStart),
+        shiftEnd: new Date(parsed.shiftEnd),
+        supportedAgeGroups: parsed.supportedAgeGroups,
+        maxConcurrentChildren: parsed.maxConcurrentChildren,
+        breaks: parsed.breaks,
+        notes: parsed.notes,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message: "Caregiver shift scheduled.",
+          data: shift,
+        },
+      };
+    }
+
+    // Caregiver Shift Mutations: PATCH / DELETE /caregiver-shifts/:id
+    if (
+      method === "PATCH" &&
+      req.segments[0] === "caregiver-shifts" &&
+      req.segments.length === 2
+    ) {
+      await requireAdminPermission(admin, "caregivers:schedule", req, routeKey);
+      const parsed = updateCaregiverShiftSchema.parse(req.body);
+      const updated = await updateCaregiverShift({
+        shiftId: req.segments[1]!,
+        shiftStart: parsed.shiftStart ? new Date(parsed.shiftStart) : undefined,
+        shiftEnd: parsed.shiftEnd ? new Date(parsed.shiftEnd) : undefined,
+        status: parsed.status,
+        supportedAgeGroups: parsed.supportedAgeGroups,
+        maxConcurrentChildren: parsed.maxConcurrentChildren,
+        breaks: parsed.breaks,
+        notes: parsed.notes,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Caregiver shift updated.",
+          data: updated,
+        },
+      };
+    }
+
+    if (
+      method === "DELETE" &&
+      req.segments[0] === "caregiver-shifts" &&
+      req.segments.length === 2
+    ) {
+      await requireAdminPermission(admin, "caregivers:schedule", req, routeKey);
+      const bodyObj =
+        req.body && typeof req.body === "object"
+          ? (req.body as { reason?: string })
+          : {};
+      const cancelled = await cancelCaregiverShift({
+        shiftId: req.segments[1]!,
+        reason: bodyObj.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Caregiver shift cancelled; affected bookings flagged if any.",
+          data: cancelled,
+        },
+      };
+    }
+
+    // ==========================================
+    // 6. Booking Oversight & Phase 3 Transactional Booking Endpoints
+    // ==========================================
+
+    if (routeKey === "GET /bookings/diagnostics/migration-impact") {
+      await requireAdminPermission(admin, "bookings:read", req, routeKey);
+      const report = await inspectPhase3HistoricalBookingImpact();
+      return { status: 200, body: { success: true, data: report } };
+    }
 
     if (routeKey === "GET /bookings") {
       await requireAdminPermission(admin, "bookings:read", req, routeKey);
@@ -1172,8 +1726,56 @@ export async function dispatchAdminApiRequest(
         status: req.query.status,
         centerId: req.query.centerId,
         providerId: req.query.providerId,
+        careType: req.query.careType,
+        startDate: req.query.startDate,
+        endDate: req.query.endDate,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
       });
       return { status: 200, body: { success: true, data: items } };
+    }
+
+    if (routeKey === "POST /bookings") {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const rate = await checkRateLimit(`booking-write:${admin.id}`, 60, 60_000);
+      if (!rate.allowed) {
+        return {
+          status: 429,
+          body: {
+            success: false,
+            error: {
+              code: "RATE_LIMIT_EXCEEDED",
+              message: "Too many booking creation requests. Please wait shortly.",
+            },
+          },
+        };
+      }
+      const parsed = createBookingSchema.parse(req.body);
+      const created = await createBooking({
+        parentId: parsed.parentId,
+        childId: parsed.childId,
+        centerId: parsed.centerId,
+        careType: parsed.careType,
+        startTime: new Date(parsed.startTime),
+        endTime: new Date(parsed.endTime),
+        notes: parsed.notes,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
+        createTemporaryHold: parsed.createTemporaryHold,
+        confirmImmediately: parsed.confirmImmediately,
+        caregiverIds: parsed.caregiverIds,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: created.idempotentReplay ? 200 : 201,
+        body: {
+          success: true,
+          message: created.idempotentReplay
+            ? "Existing booking returned via idempotency key."
+            : "Booking created successfully.",
+          data: created.booking,
+        },
+      };
     }
 
     if (
@@ -1182,7 +1784,7 @@ export async function dispatchAdminApiRequest(
       req.segments.length === 2
     ) {
       await requireAdminPermission(admin, "bookings:read", req, routeKey);
-      const booking = await getAdminBookingById(req.segments[1]);
+      const booking = await getAdminBookingById(req.segments[1]!);
       return { status: 200, body: { success: true, data: booking } };
     }
 
@@ -1193,8 +1795,30 @@ export async function dispatchAdminApiRequest(
       req.segments[2] === "history"
     ) {
       await requireAdminPermission(admin, "bookings:read", req, routeKey);
-      const history = await getAdminBookingHistory(req.segments[1]);
+      const history = await getAdminBookingHistory(req.segments[1]!);
       return { status: 200, body: { success: true, data: history } };
+    }
+
+    if (
+      method === "GET" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "allocations"
+    ) {
+      await requireAdminPermission(admin, "bookings:read", req, routeKey);
+      const allocations = await listBookingAllocations(req.segments[1]!);
+      return { status: 200, body: { success: true, data: allocations } };
+    }
+
+    if (
+      method === "GET" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "quote"
+    ) {
+      await requireAdminPermission(admin, "bookings:read", req, routeKey);
+      const quote = await getBookingQuote(req.segments[1]!);
+      return { status: 200, body: { success: true, data: quote } };
     }
 
     if (
@@ -1206,7 +1830,7 @@ export async function dispatchAdminApiRequest(
       await requireAdminPermission(admin, "bookings:manage", req, routeKey);
       const parsed = updateBookingStatusSchema.parse(req.body);
       const updated = await transitionAdminBookingStatus({
-        bookingId: req.segments[1],
+        bookingId: req.segments[1]!,
         toStatus: parsed.status,
         reason: parsed.reason,
         admin,
@@ -1219,6 +1843,263 @@ export async function dispatchAdminApiRequest(
           success: true,
           message: `Booking transitioned to ${parsed.status}.`,
           data: updated,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "confirm"
+    ) {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = confirmBookingSchema.parse(req.body ?? {});
+      const result = await confirmBooking({
+        bookingId: req.segments[1]!,
+        reason: parsed.reason,
+        caregiverIds: parsed.caregiverIds,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: result.idempotentReplay
+            ? "Booking already confirmed (idempotent replay)."
+            : "Booking confirmed transactionally.",
+          data: result.booking,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "reject"
+    ) {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = rejectBookingSchema.parse(req.body);
+      const updated = await rejectBooking({
+        bookingId: req.segments[1]!,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Booking rejected.",
+          data: updated,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "cancel"
+    ) {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = cancelBookingSchema.parse(req.body);
+      const result = await cancelBooking({
+        bookingId: req.segments[1]!,
+        reason: parsed.reason,
+        bypassCutoff: parsed.bypassCutoff,
+        idempotencyKey: headerIdempotencyKey,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: result.idempotentReplay
+            ? "Booking already cancelled (idempotent replay)."
+            : "Booking cancelled and future allocations released.",
+          data: result.booking,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "reschedule"
+    ) {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = rescheduleBookingSchema.parse(req.body);
+      const updated = await rescheduleBooking({
+        bookingId: req.segments[1]!,
+        newStartTime: new Date(parsed.newStartTime),
+        newEndTime: new Date(parsed.newEndTime),
+        newCareType: parsed.newCareType,
+        reason: parsed.reason,
+        caregiverIds: parsed.caregiverIds,
+        bypassCutoff: parsed.bypassCutoff,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: "Booking rescheduled atomically.",
+          data: updated,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "assign-caregiver"
+    ) {
+      await requireAdminPermission(admin, "caregivers:schedule", req, routeKey);
+      const parsed = assignCaregiverSchema.parse(req.body);
+      const assignment = await assignCaregiverToBooking({
+        bookingId: req.segments[1]!,
+        caregiverId: parsed.caregiverId,
+        shiftId: parsed.shiftId,
+        reason: parsed.reason,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message: "Verified caregiver assigned to booking.",
+          data: assignment,
+        },
+      };
+    }
+
+    // Attendance Endpoints: check-in, check-out, history, audited corrections
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "check-in"
+    ) {
+      await requireAdminPermission(admin, "attendance:manage", req, routeKey);
+      const parsed = checkInChildSchema.parse(req.body);
+      const result = await checkInChild({
+        bookingId: req.segments[1]!,
+        centerId: parsed.centerId,
+        childId: parsed.childId,
+        actualTimestamp: parsed.actualTimestamp
+          ? new Date(parsed.actualTimestamp)
+          : undefined,
+        authorizedGuardianName: parsed.authorizedGuardianName,
+        authorizedGuardianRelationship: parsed.authorizedGuardianRelationship,
+        notes: parsed.notes,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: result.idempotentReplay
+            ? "Check-in already recorded (idempotent replay)."
+            : "Child checked in and physical occupancy updated.",
+          data: result,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "check-out"
+    ) {
+      await requireAdminPermission(admin, "attendance:manage", req, routeKey);
+      const parsed = checkOutChildSchema.parse(req.body);
+      const result = await checkOutChild({
+        bookingId: req.segments[1]!,
+        centerId: parsed.centerId,
+        childId: parsed.childId,
+        actualTimestamp: parsed.actualTimestamp
+          ? new Date(parsed.actualTimestamp)
+          : undefined,
+        authorizedGuardianName: parsed.authorizedGuardianName,
+        authorizedGuardianRelationship: parsed.authorizedGuardianRelationship,
+        pickupVerificationMethod: parsed.pickupVerificationMethod,
+        pickupVerified: parsed.pickupVerified,
+        notes: parsed.notes,
+        idempotencyKey: parsed.idempotencyKey ?? headerIdempotencyKey,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: result.idempotentReplay
+            ? "Checkout already recorded (idempotent replay)."
+            : result.latePickup
+              ? "Authorized late pickup checkout completed."
+              : "Authorized child checkout completed.",
+          data: result,
+        },
+      };
+    }
+
+    if (
+      method === "GET" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "attendance"
+    ) {
+      await requireAdminPermission(admin, "attendance:read", req, routeKey);
+      const data = await getBookingAttendanceHistory(req.segments[1]!);
+      return { status: 200, body: { success: true, data } };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 4 &&
+      req.segments[2] === "attendance" &&
+      req.segments[3] === "corrections"
+    ) {
+      await requireAdminPermission(admin, "attendance:manage", req, routeKey);
+      const parsed = attendanceCorrectionSchema.parse(req.body);
+      const correction = await recordAttendanceCorrection({
+        bookingId: req.segments[1]!,
+        correctsEventId: parsed.correctsEventId,
+        correctedEventType: parsed.correctedEventType,
+        correctedTimestamp: new Date(parsed.correctedTimestamp),
+        reason: parsed.reason,
+        authorizedGuardianName: parsed.authorizedGuardianName,
+        notes: parsed.notes,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message: "Audited attendance correction appended.",
+          data: correction,
         },
       };
     }

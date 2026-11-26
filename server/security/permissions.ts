@@ -16,8 +16,13 @@ export const ALL_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
   "documents:upload",
   "documents:scan",
   "centers:manage",
+  "availability:read",
+  "availability:manage",
+  "caregivers:schedule",
   "bookings:read",
   "bookings:manage",
+  "attendance:read",
+  "attendance:manage",
   "incidents:read",
   "incidents:manage",
   "reports:read",
@@ -40,8 +45,13 @@ export const ADMIN_ALLOWED_PERMISSIONS: ReadonlySet<AdminPermission> =
     "documents:upload",
     "documents:scan",
     "centers:manage",
+    "availability:read",
+    "availability:manage",
+    "caregivers:schedule",
     "bookings:read",
     "bookings:manage",
+    "attendance:read",
+    "attendance:manage",
     "incidents:read",
     "incidents:manage",
     "reports:read",
@@ -60,8 +70,13 @@ export const DEFAULT_STANDARD_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
   "documents:upload",
   "documents:scan",
   "centers:manage",
+  "availability:read",
+  "availability:manage",
+  "caregivers:schedule",
   "bookings:read",
   "bookings:manage",
+  "attendance:read",
+  "attendance:manage",
   "incidents:read",
   "incidents:manage",
   "reports:read",
@@ -76,8 +91,11 @@ const IMPLIED_READ_PERMISSIONS: Partial<
   "documents:review": ["documents:read"],
   "documents:upload": ["documents:read"],
   "documents:scan": ["documents:read"],
-  "centers:manage": ["providers:read"],
-  "bookings:manage": ["bookings:read"],
+  "centers:manage": ["providers:read", "availability:read"],
+  "availability:manage": ["availability:read"],
+  "caregivers:schedule": ["availability:read"],
+  "bookings:manage": ["bookings:read", "availability:read"],
+  "attendance:manage": ["attendance:read", "bookings:read"],
   "incidents:manage": ["incidents:read"],
 };
 
@@ -145,6 +163,11 @@ export function resolveEffectiveAdminPermissions(
     effective.add("documents:review");
     effective.add("documents:upload");
     effective.add("documents:scan");
+    effective.add("availability:read");
+    effective.add("availability:manage");
+    effective.add("caregivers:schedule");
+    effective.add("attendance:read");
+    effective.add("attendance:manage");
   }
 
   return Array.from(effective);
