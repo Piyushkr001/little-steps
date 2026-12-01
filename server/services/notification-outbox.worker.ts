@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, inArray, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, lte, or } from "drizzle-orm";
 import nodemailer from "nodemailer";
 import { db } from "../../config/db";
 import { bookingNotificationOutbox, notifications } from "../../config/schema";
@@ -174,18 +174,24 @@ export async function claimNotificationOutboxBatch(options?: {
   const targetIds = (options?.outboxIds ?? []).filter(Boolean);
 
   const claimedRows = await db.transaction(async (tx) => {
-    const claimableCondition = or(
-      and(
-        inArray(bookingNotificationOutbox.status, [
-          "PENDING",
-          "RETRY_SCHEDULED",
-          "FAILED",
-        ]),
-        lte(bookingNotificationOutbox.nextAttemptAt, now)
+    const claimableCondition = and(
+      lt(
+        bookingNotificationOutbox.attempts,
+        bookingNotificationOutbox.maxAttempts
       ),
-      and(
-        eq(bookingNotificationOutbox.status, "PROCESSING"),
-        lte(bookingNotificationOutbox.leaseExpiresAt, now)
+      or(
+        and(
+          inArray(bookingNotificationOutbox.status, [
+            "PENDING",
+            "RETRY_SCHEDULED",
+            "FAILED",
+          ]),
+          lte(bookingNotificationOutbox.nextAttemptAt, now)
+        ),
+        and(
+          eq(bookingNotificationOutbox.status, "PROCESSING"),
+          lte(bookingNotificationOutbox.leaseExpiresAt, now)
+        )
       )
     );
 
@@ -194,7 +200,7 @@ export async function claimNotificationOutboxBatch(options?: {
         ? and(inArray(bookingNotificationOutbox.id, targetIds), claimableCondition)
         : claimableCondition;
 
-    const scanLimit = Math.min(200, batchSize * 4);
+    const scanLimit = batchSize;
     const baseQuery = tx
       .select()
       .from(bookingNotificationOutbox)

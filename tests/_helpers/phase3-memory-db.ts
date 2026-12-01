@@ -146,6 +146,22 @@ function evalClause(
     if (row[k] === null || row[k] === undefined) return false;
     return toNum(row[k]) > toNum(params[Number(gtM[2]) - 1]);
   }
+  const ltColM = expr.match(
+    /^"[^"]+"\."([^"]+)"\s*<\s*"[^"]+"\."([^"]+)"$/i
+  );
+  if (ltColM) {
+    const kLeft = colMap.get(ltColM[1]!) ?? ltColM[1]!;
+    const kRight = colMap.get(ltColM[2]!) ?? ltColM[2]!;
+    if (
+      row[kLeft] === null ||
+      row[kLeft] === undefined ||
+      row[kRight] === null ||
+      row[kRight] === undefined
+    ) {
+      return false;
+    }
+    return toNum(row[kLeft]) < toNum(row[kRight]);
+  }
   const ltM = expr.match(/^"[^"]+"\."([^"]+)"\s*<\s*\$(\d+)$/i);
   if (ltM) {
     const k = colMap.get(ltM[1]!) ?? ltM[1]!;
@@ -200,6 +216,13 @@ export function createPhase3MemoryDb() {
 
   let failNextInsertOn: object | null = null;
   let failNextUpdateOn: object | null = null;
+  let activeTxDepth = 0;
+  const activeLockedRowIds = new Map<object, Set<string>>();
+
+  const getLockedSet = (t: object): Set<string> => {
+    if (!activeLockedRowIds.has(t)) activeLockedRowIds.set(t, new Set());
+    return activeLockedRowIds.get(t)!;
+  };
 
   const getRows = (t: object): Row[] => {
     if (!tables.has(t)) tables.set(t, []);
@@ -223,9 +246,26 @@ export function createPhase3MemoryDb() {
           let maxRows: number | null = null;
           const colMap = buildColMap(table);
 
-          const exec = async () => {
-            let rows = getRows(table).filter((r) => matchRow(table, r, whereCond));
+          const exec = async (forOpts?: { skipLocked?: boolean; lock?: boolean }) => {
+            const lockedSet = getLockedSet(table);
+            let rows = getRows(table).filter((r) => {
+              if (
+                forOpts?.skipLocked &&
+                typeof r.id === "string" &&
+                lockedSet.has(r.id)
+              ) {
+                return false;
+              }
+              return matchRow(table, r, whereCond);
+            });
             if (maxRows !== null) rows = rows.slice(0, maxRows);
+            if (forOpts?.lock && activeTxDepth > 0) {
+              for (const r of rows) {
+                if (typeof r.id === "string") {
+                  lockedSet.add(r.id);
+                }
+              }
+            }
             return rows.map((r) => {
               if (!projection) return { ...r };
               const out: Row = {};
@@ -249,8 +289,8 @@ export function createPhase3MemoryDb() {
               maxRows = n;
               return builder;
             },
-            for() {
-              return exec();
+            for(_strength?: string, config?: { skipLocked?: boolean }) {
+              return exec({ lock: true, skipLocked: Boolean(config?.skipLocked) });
             },
             then<T1 = Row[], T2 = never>(
               ok?: ((v: Row[]) => T1 | PromiseLike<T1>) | null,
@@ -513,13 +553,39 @@ export function createPhase3MemoryDb() {
           rows.map((r) => structuredClone(r))
         );
       }
+      const newlyLockedByTable = new Map<object, string[]>();
+      const prevLocks = new Map<object, Set<string>>();
+      for (const [t, s] of activeLockedRowIds.entries()) {
+        prevLocks.set(t, new Set(s));
+      }
+      activeTxDepth++;
       try {
-        return await fn(mockDb as unknown as AppDatabase);
+        const res = await fn(mockDb as unknown as AppDatabase);
+        return res;
       } catch (err) {
         for (const [t, rows] of snap.entries()) {
           tables.set(t, rows);
         }
         throw err;
+      } finally {
+        activeTxDepth--;
+        // Release row locks acquired strictly within this transaction
+        for (const [t, currentSet] of activeLockedRowIds.entries()) {
+          const prior = prevLocks.get(t);
+          if (!prior) {
+            currentSet.clear();
+          } else {
+            for (const id of Array.from(currentSet)) {
+              if (!prior.has(id)) {
+                currentSet.delete(id);
+                newlyLockedByTable.set(t, [
+                  ...(newlyLockedByTable.get(t) ?? []),
+                  id,
+                ]);
+              }
+            }
+          }
+        }
       }
     },
     async execute() {
