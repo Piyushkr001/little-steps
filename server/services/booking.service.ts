@@ -6,10 +6,8 @@ import {
   bookingAllocations,
   bookings,
   bookingStatusHistory,
-  capacityRules,
   caregiverAssignments,
   caregivers,
-  caregiverShifts,
   centerBookingPolicies,
   centers,
   children,
@@ -30,6 +28,7 @@ import {
   checkScopedIdempotencyInsideTx,
   formatActorScopedColumnKey,
   recordScopedIdempotencyCompletionInsideTx,
+  resolveAuthenticatedActorIdentity,
 } from "./booking-idempotency.service";
 import {
   enqueueBookingNotification,
@@ -39,19 +38,15 @@ import { calculateBookingQuote } from "./booking-pricing.service";
 import {
   acquireCenterCapacityLocks,
   CAPACITY_CONSUMING_ALLOCATION_STATUSES,
-  parseCaregiverRatio,
 } from "./capacity.service";
 import {
-  ACTIVE_ASSIGNMENT_STATUSES,
-  ACTIVE_SHIFT_STATUSES,
-  computePeakCaregiverAssignments,
-  evaluateCaregiverEligibility,
-  shiftCoversIntervalWithoutBreakGap,
+  validateAndCreateCaregiverAssignmentInsideTx,
 } from "./caregiver-scheduling.service";
 import {
   assertChildAgeEligibleForBooking,
   evaluateChildAgeEligibility,
 } from "./child-eligibility.service";
+import { listEmergencyPickupRequests } from "./emergency-pickup.service";
 import { listBookingNotificationOutbox } from "./notification-outbox.worker";
 import { listChildAuthorizedPickups } from "./pickup-authorization.service";
 
@@ -163,12 +158,11 @@ export async function validateChildOwnershipAndEligibility(
 }
 
 /**
- * Authoritative transactional caregiver assignment enforcement (Section 4):
+ * Authoritative transactional caregiver assignment enforcement (Section 7):
  * - Enforces centre `staffingAssignmentMode` (`NAMED_SHIFT_REQUIRED` vs `ROSTER_RATIO_WITH_OPTIONAL_NAMED`).
- * - NEVER inserts a `caregiver_assignments` row with `shiftId: null`!
- * - Verifies caregiver belongs to centre, is active, `VERIFIED`, non-expired, and not suspended.
- * - Verifies assigned shift covers `[startTime, endTime)` without scheduled break gaps and supports `ageGroup`.
- * - Prevents exceeding concurrent caregiver supervision limits (`Math.min(shift.maxConcurrentChildren, ratio.childrenPerStaff)`).
+ * - Delegates single-caregiver shift, break, verification, age-group, and stricter supervision-ratio
+ *   validation (`Math.min(shift.maxConcurrentChildren, ratio.childrenPerStaff)`) to the shared
+ *   `validateAndCreateCaregiverAssignmentInsideTx` helper.
  */
 async function attachCaregiversInsideTx(
   tx: DbClientOrTx,
@@ -183,24 +177,12 @@ async function attachCaregiversInsideTx(
     now: Date;
   }
 ): Promise<void> {
-  const [policyRows, ruleRows] = await Promise.all([
-    tx
-      .select()
-      .from(centerBookingPolicies)
-      .where(eq(centerBookingPolicies.centerId, params.centerId))
-      .limit(1),
-    tx
-      .select()
-      .from(capacityRules)
-      .where(
-        and(
-          eq(capacityRules.centerId, params.centerId),
-          eq(capacityRules.isActive, true)
-        )
-      ),
-  ]);
+  const [policy] = await tx
+    .select()
+    .from(centerBookingPolicies)
+    .where(eq(centerBookingPolicies.centerId, params.centerId))
+    .limit(1);
 
-  const policy = policyRows[0];
   const dedupedCaregiverIds = Array.from(
     new Set((params.caregiverIds ?? []).filter(Boolean))
   );
@@ -216,117 +198,17 @@ async function attachCaregiversInsideTx(
     return;
   }
 
-  const matchedRule = ruleRows.find(
-    (r) =>
-      r.ageGroup.trim().toLowerCase() === params.ageGroup.trim().toLowerCase()
-  );
-  const parsedRatio = matchedRule ? parseCaregiverRatio(matchedRule) : null;
-
-  const [centerCaregivers, activeShifts, existingAssignments] =
-    await Promise.all([
-      tx
-        .select()
-        .from(caregivers)
-        .where(eq(caregivers.centerId, params.centerId)),
-      tx
-        .select()
-        .from(caregiverShifts)
-        .where(
-          and(
-            eq(caregiverShifts.centerId, params.centerId),
-            inArray(caregiverShifts.status, [...ACTIVE_SHIFT_STATUSES])
-          )
-        ),
-      tx
-        .select()
-        .from(caregiverAssignments)
-        .where(
-          and(
-            eq(caregiverAssignments.centerId, params.centerId),
-            inArray(caregiverAssignments.status, [...ACTIVE_ASSIGNMENT_STATUSES])
-          )
-        ),
-    ]);
-
-  const cgMap = new Map(centerCaregivers.map((c) => [c.id, c]));
-  const normAgeGroup = params.ageGroup.trim().toLowerCase();
-
   for (const cgId of dedupedCaregiverIds) {
-    const cg = cgMap.get(cgId);
-    if (!cg) {
-      throw new AdminAuthError(
-        "CAREGIVER_NOT_FOUND",
-        `Caregiver (${cgId}) does not belong to this centre.`,
-        400
-      );
-    }
-
-    const elig = evaluateCaregiverEligibility(
-      cg,
-      params.centerId,
-      params.endTime
-    );
-    if (!elig.eligible) {
-      throw new AdminAuthError(
-        "CAREGIVER_INELIGIBLE",
-        elig.reasons.join(" "),
-        400
-      );
-    }
-
-    const coveringShift = activeShifts.find(
-      (s) =>
-        s.caregiverId === cgId &&
-        (s.supportedAgeGroups ?? []).some(
-          (ag) => ag.trim().toLowerCase() === normAgeGroup
-        ) &&
-        shiftCoversIntervalWithoutBreakGap(s, params.startTime, params.endTime)
-    );
-
-    if (!coveringShift) {
-      throw new AdminAuthError(
-        "CAREGIVER_SHIFT_COVERAGE_MISSING",
-        `Caregiver ${cg.fullName} does not have an active, uninterrupted shift supporting age group "${params.ageGroup}" across the entire booking interval.`,
-        409
-      );
-    }
-
-    const cgOverlappingAssignments = existingAssignments.filter(
-      (a) => a.caregiverId === cgId
-    );
-    const peakAssigned = computePeakCaregiverAssignments(
-      cgOverlappingAssignments,
-      params.startTime,
-      params.endTime,
-      params.bookingId
-    );
-    const maxAllowed = parsedRatio
-      ? Math.min(
-          coveringShift.maxConcurrentChildren,
-          parsedRatio.childrenPerStaff
-        )
-      : coveringShift.maxConcurrentChildren;
-
-    if (peakAssigned >= maxAllowed) {
-      throw new AdminAuthError(
-        "CAREGIVER_SUPERVISION_CAPACITY_EXCEEDED",
-        `Caregiver ${cg.fullName} has reached maximum concurrent child supervision capacity (${peakAssigned}/${maxAllowed}) during this interval.`,
-        409
-      );
-    }
-
-    await tx.insert(caregiverAssignments).values({
+    await validateAndCreateCaregiverAssignmentInsideTx(tx, {
       bookingId: params.bookingId,
-      caregiverId: cgId,
       centerId: params.centerId,
-      shiftId: coveringShift.id,
       ageGroup: params.ageGroup,
-      assignedStart: params.startTime,
-      assignedEnd: params.endTime,
-      status: "ASSIGNED",
+      startTime: params.startTime,
+      endTime: params.endTime,
+      caregiverId: cgId,
+      assignmentStatus: "ASSIGNED",
       assignedBy: params.actorId,
-      createdAt: params.now,
-      updatedAt: params.now,
+      now: params.now,
     });
   }
 }
@@ -374,13 +256,15 @@ export async function createBooking(params: {
   const sortedCaregiverIds = Array.from(
     new Set((params.caregiverIds ?? []).filter(Boolean))
   ).sort();
-  const actorId =
-    params.actingParentId || params.actingProviderId || params.admin.id;
-  const actorScope = params.actingParentId
-    ? "PARENT"
-    : params.actingProviderId
-      ? "PROVIDER"
-      : "ADMIN";
+  const {
+    actorUserId: actorId,
+    actorScope,
+    providerId: scopedProviderId,
+  } = resolveAuthenticatedActorIdentity({
+    authenticatedUserId: params.admin.id,
+    actingParentId: params.actingParentId,
+    actingProviderId: params.actingProviderId,
+  });
 
   const txResult = await db.transaction(async (tx) => {
     const now = new Date();
@@ -389,6 +273,8 @@ export async function createBooking(params: {
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId,
+      centerId: params.centerId,
       operation: "CREATE_BOOKING",
       targetResourceId: params.centerId,
       idempotencyKey: params.idempotencyKey,
@@ -619,6 +505,8 @@ export async function createBooking(params: {
     await recordScopedIdempotencyCompletionInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId ?? center.providerId,
+      centerId: center.id,
       operation: "CREATE_BOOKING",
       targetResourceId: params.centerId,
       key: idemp.key,
@@ -669,8 +557,14 @@ export async function confirmBooking(params: {
   const sortedCaregiverIds = Array.from(
     new Set((params.caregiverIds ?? []).filter(Boolean))
   ).sort();
-  const actorId = params.actingProviderId || params.admin.id;
-  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+  const {
+    actorUserId: actorId,
+    actorScope,
+    providerId: scopedProviderId,
+  } = resolveAuthenticatedActorIdentity({
+    authenticatedUserId: params.admin.id,
+    actingProviderId: params.actingProviderId,
+  });
 
   const txResult = await db.transaction(async (tx) => {
     const now = new Date();
@@ -679,6 +573,7 @@ export async function confirmBooking(params: {
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId,
       operation: "CONFIRM_BOOKING",
       targetResourceId: params.bookingId,
       idempotencyKey: params.idempotencyKey,
@@ -992,6 +887,8 @@ export async function confirmBooking(params: {
     await recordScopedIdempotencyCompletionInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId ?? booking.providerId,
+      centerId: booking.centerId,
       operation: "CONFIRM_BOOKING",
       targetResourceId: booking.id,
       key: idemp.key,
@@ -1081,14 +978,21 @@ export async function rejectBooking(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
-  const actorId = params.actingProviderId || params.admin.id;
-  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+  const {
+    actorUserId: actorId,
+    actorScope,
+    providerId: scopedProviderId,
+  } = resolveAuthenticatedActorIdentity({
+    authenticatedUserId: params.admin.id,
+    actingProviderId: params.actingProviderId,
+  });
 
   const txResult = await db.transaction(async (tx) => {
     const now = new Date();
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId,
       operation: "REJECT_BOOKING",
       targetResourceId: params.bookingId,
       idempotencyKey: params.idempotencyKey,
@@ -1213,6 +1117,8 @@ export async function rejectBooking(params: {
     await recordScopedIdempotencyCompletionInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId ?? booking.providerId,
+      centerId: booking.centerId,
       operation: "REJECT_BOOKING",
       targetResourceId: booking.id,
       key: idemp.key,
@@ -1249,13 +1155,15 @@ export async function cancelBooking(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
-  const actorId =
-    params.actingParentId || params.actingProviderId || params.admin.id;
-  const actorScope = params.actingParentId
-    ? "PARENT"
-    : params.actingProviderId
-      ? "PROVIDER"
-      : "ADMIN";
+  const {
+    actorUserId: actorId,
+    actorScope,
+    providerId: scopedProviderId,
+  } = resolveAuthenticatedActorIdentity({
+    authenticatedUserId: params.admin.id,
+    actingParentId: params.actingParentId,
+    actingProviderId: params.actingProviderId,
+  });
 
   const txResult = await db.transaction(async (tx) => {
     const now = new Date();
@@ -1263,6 +1171,7 @@ export async function cancelBooking(params: {
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId,
       operation: "CANCEL_BOOKING",
       targetResourceId: params.bookingId,
       idempotencyKey: params.idempotencyKey,
@@ -1444,6 +1353,8 @@ export async function cancelBooking(params: {
     await recordScopedIdempotencyCompletionInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId ?? booking.providerId,
+      centerId: booking.centerId,
       operation: "CANCEL_BOOKING",
       targetResourceId: booking.id,
       key: idemp.key,
@@ -1503,8 +1414,14 @@ export async function rescheduleBooking(params: {
   const sortedCaregiverIds = Array.from(
     new Set((params.caregiverIds ?? []).filter(Boolean))
   ).sort();
-  const actorId = params.actingProviderId || params.admin.id;
-  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+  const {
+    actorUserId: actorId,
+    actorScope,
+    providerId: scopedProviderId,
+  } = resolveAuthenticatedActorIdentity({
+    authenticatedUserId: params.admin.id,
+    actingProviderId: params.actingProviderId,
+  });
 
   const txResult = await db.transaction(async (tx) => {
     const now = new Date();
@@ -1512,6 +1429,7 @@ export async function rescheduleBooking(params: {
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId,
       operation: "RESCHEDULE_BOOKING",
       targetResourceId: params.bookingId,
       idempotencyKey: params.idempotencyKey,
@@ -1797,6 +1715,8 @@ export async function rescheduleBooking(params: {
     await recordScopedIdempotencyCompletionInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: scopedProviderId ?? booking.providerId,
+      centerId: booking.centerId,
       operation: "RESCHEDULE_BOOKING",
       targetResourceId: booking.id,
       key: idemp.key,
@@ -2215,25 +2135,30 @@ export async function getEnrichedBookingById(bookingId: string) {
   const child = childRows[0] ?? null;
   const parent = parentRows[0] ?? null;
 
-  const [ageEligibility, pickupRegistry, outboxNotifications] =
-    await Promise.all([
-      child && center
-        ? evaluateChildAgeEligibility({
-            childId: child.id,
-            centerId: center.id,
-            bookingStartTime: booking.startTime,
-            bookingEndTime: booking.endTime,
-            requestedAgeGroup: booking.ageGroup,
-            requireReliableForConfirmation: false,
-          }).catch(() => null)
-        : Promise.resolve(null),
-      child
-        ? listChildAuthorizedPickups({ childId: child.id }).catch(() => null)
-        : Promise.resolve(null),
-      listBookingNotificationOutbox({ bookingId: booking.id, limit: 20 }).catch(
-        () => []
-      ),
-    ]);
+  const [
+    ageEligibility,
+    pickupRegistry,
+    emergencyPickupRequests,
+    outboxNotifications,
+  ] = await Promise.all([
+    child && center
+      ? evaluateChildAgeEligibility({
+          childId: child.id,
+          centerId: center.id,
+          bookingStartTime: booking.startTime,
+          bookingEndTime: booking.endTime,
+          requestedAgeGroup: booking.ageGroup,
+          requireReliableForConfirmation: false,
+        }).catch(() => null)
+      : Promise.resolve(null),
+    child
+      ? listChildAuthorizedPickups({ childId: child.id }).catch(() => null)
+      : Promise.resolve(null),
+    listEmergencyPickupRequests({ bookingId: booking.id }).catch(() => []),
+    listBookingNotificationOutbox({ bookingId: booking.id, limit: 20 }).catch(
+      () => []
+    ),
+  ]);
 
   return {
     id: booking.id,
@@ -2265,6 +2190,7 @@ export async function getEnrichedBookingById(bookingId: string) {
           name: parent.name,
           email: parent.email,
           phone: parent.phone,
+          emailVerified: parent.emailVerified,
         }
       : null,
     childSummary: child
@@ -2291,6 +2217,7 @@ export async function getEnrichedBookingById(bookingId: string) {
         }
       : null,
     authorizedPickups: pickupRegistry?.pickups ?? [],
+    emergencyPickupRequests,
     notifications: outboxNotifications,
     center: center
       ? {

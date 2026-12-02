@@ -24,6 +24,7 @@ export const ALL_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
   "attendance:read",
   "attendance:manage",
   "attendance:override_pickup",
+  "attendance:approve_emergency_pickup",
   "incidents:read",
   "incidents:manage",
   "reports:read",
@@ -54,6 +55,7 @@ export const ADMIN_ALLOWED_PERMISSIONS: ReadonlySet<AdminPermission> =
     "attendance:read",
     "attendance:manage",
     "attendance:override_pickup",
+    "attendance:approve_emergency_pickup",
     "incidents:read",
     "incidents:manage",
     "reports:read",
@@ -99,11 +101,120 @@ const IMPLIED_READ_PERMISSIONS: Partial<
   "bookings:manage": ["bookings:read", "availability:read"],
   "attendance:manage": ["attendance:read", "bookings:read"],
   "attendance:override_pickup": ["attendance:read", "bookings:read"],
+  "attendance:approve_emergency_pickup": ["attendance:read", "bookings:read"],
   "incidents:manage": ["incidents:read"],
 };
 
+/**
+ * Sensitive child-release permissions that MUST ALWAYS be explicitly granted
+ * on `admin_profiles.permissions` (or held via explicit `SUPER_ADMIN` role).
+ * They are NEVER included in `DEFAULT_STANDARD_ADMIN_PERMISSIONS` and NEVER
+ * implicitly granted by legacy operational permission expansion.
+ */
+export const SENSITIVE_CHILD_RELEASE_PERMISSIONS: readonly AdminPermission[] = [
+  "attendance:override_pickup",
+  "attendance:approve_emergency_pickup",
+] as const;
+
+export const LEGACY_COMPATIBILITY_GRANTED_PERMISSIONS: readonly AdminPermission[] =
+  [
+    "dashboard:read",
+    "reports:read",
+    "documents:read",
+    "documents:review",
+    "documents:upload",
+    "documents:scan",
+    "availability:read",
+    "availability:manage",
+    "caregivers:schedule",
+    "attendance:read",
+    "attendance:manage",
+  ] as const;
+
 function isKnownPermission(value: string): value is AdminPermission {
   return (ALL_ADMIN_PERMISSIONS as readonly string[]).includes(value);
+}
+
+export interface AdminPermissionResolutionDetail {
+  effectivePermissions: AdminPermission[];
+  explicitPermissions: AdminPermission[];
+  impliedReadPermissions: AdminPermission[];
+  legacyExpandedPermissions: AdminPermission[];
+  reliesOnLegacyExpansion: boolean;
+  holdsSensitiveChildReleasePermissions: AdminPermission[];
+}
+
+export function evaluateAdminPermissionResolution(
+  role: AdminRole,
+  rawPermissions: readonly string[] | null | undefined
+): AdminPermissionResolutionDetail {
+  const roleCeiling =
+    role === "SUPER_ADMIN"
+      ? SUPER_ADMIN_EXPLICIT_PERMISSIONS
+      : ADMIN_ALLOWED_PERMISSIONS;
+
+  const inputList = Array.isArray(rawPermissions) ? rawPermissions : [];
+  const explicitSet = new Set<AdminPermission>();
+  const impliedSet = new Set<AdminPermission>();
+  const effective = new Set<AdminPermission>();
+
+  for (const item of inputList) {
+    if (!isKnownPermission(item)) continue;
+    if (!roleCeiling.has(item)) continue;
+
+    explicitSet.add(item);
+    effective.add(item);
+    const implied = IMPLIED_READ_PERMISSIONS[item];
+    if (implied) {
+      for (const imp of implied) {
+        if (roleCeiling.has(imp) && !explicitSet.has(imp)) {
+          impliedSet.add(imp);
+          effective.add(imp);
+        }
+      }
+    }
+  }
+
+  const hasFullLegacyOperationalSet =
+    effective.has("users:manage") &&
+    effective.has("providers:verify") &&
+    effective.has("centers:manage") &&
+    effective.has("bookings:manage") &&
+    effective.has("incidents:manage") &&
+    effective.has("audit:read");
+
+  const legacyExpanded: AdminPermission[] = [];
+  if (hasFullLegacyOperationalSet) {
+    for (const legPerm of LEGACY_COMPATIBILITY_GRANTED_PERMISSIONS) {
+      if (roleCeiling.has(legPerm) && !effective.has(legPerm)) {
+        legacyExpanded.push(legPerm);
+        effective.add(legPerm);
+      }
+    }
+  }
+
+  // Defense-in-depth invariant: sensitive child-release permissions can NEVER
+  // enter `effective` unless explicitly present in `explicitSet`.
+  for (const sensitivePerm of SENSITIVE_CHILD_RELEASE_PERMISSIONS) {
+    if (!explicitSet.has(sensitivePerm)) {
+      effective.delete(sensitivePerm);
+    }
+  }
+
+  const effectivePermissions = Array.from(effective);
+  const holdsSensitiveChildReleasePermissions =
+    SENSITIVE_CHILD_RELEASE_PERMISSIONS.filter((p) =>
+      effectivePermissions.includes(p)
+    );
+
+  return {
+    effectivePermissions,
+    explicitPermissions: Array.from(explicitSet),
+    impliedReadPermissions: Array.from(impliedSet),
+    legacyExpandedPermissions: legacyExpanded,
+    reliesOnLegacyExpansion: legacyExpanded.length > 0,
+    holdsSensitiveChildReleasePermissions,
+  };
 }
 
 /**
@@ -114,66 +225,18 @@ function isKnownPermission(value: string): value is AdminPermission {
  * 1. Unknown/unrecognized permission strings are rejected.
  * 2. Every permission is intersected with the role's explicit ceiling
  *    (`SUPER_ADMIN_EXPLICIT_PERMISSIONS` or `ADMIN_ALLOWED_PERMISSIONS`).
- * 3. Domain mutation permissions (`users:manage`, `providers:verify`,
- *    `bookings:manage`, `incidents:manage`) imply the corresponding `:read`
- *    permission for that domain.
- * 4. Legacy pre-Phase-1 full operational profiles (containing all 5 core
- *    domain manage permissions + `audit:read`) automatically receive
- *    `dashboard:read` and `reports:read` so existing seeded accounts remain
- *    compatible without weakening granular least-privilege profiles.
+ * 3. Domain mutation permissions imply the corresponding `:read` permission.
+ * 4. Controlled backward-compatibility grants non-sensitive operational
+ *    permissions to pre-Phase-2 full-domain profiles without silently revoking
+ *    existing accounts, while NEVER implicitly granting sensitive child-release
+ *    override or second-person approval permissions.
  */
 export function resolveEffectiveAdminPermissions(
   role: AdminRole,
   rawPermissions: readonly string[] | null | undefined
 ): AdminPermission[] {
-  const roleCeiling =
-    role === "SUPER_ADMIN"
-      ? SUPER_ADMIN_EXPLICIT_PERMISSIONS
-      : ADMIN_ALLOWED_PERMISSIONS;
-
-  const inputList = Array.isArray(rawPermissions) ? rawPermissions : [];
-  const effective = new Set<AdminPermission>();
-
-  for (const item of inputList) {
-    if (!isKnownPermission(item)) continue;
-    if (!roleCeiling.has(item)) continue;
-
-    effective.add(item);
-    const implied = IMPLIED_READ_PERMISSIONS[item];
-    if (implied) {
-      for (const imp of implied) {
-        if (roleCeiling.has(imp)) {
-          effective.add(imp);
-        }
-      }
-    }
-  }
-
-  // Backward-compatibility for existing profiles created before `dashboard:read` and `reports:read`
-  // were separated into standalone permission keys:
-  const hasFullLegacyOperationalSet =
-    effective.has("users:manage") &&
-    effective.has("providers:verify") &&
-    effective.has("centers:manage") &&
-    effective.has("bookings:manage") &&
-    effective.has("incidents:manage") &&
-    effective.has("audit:read");
-
-  if (hasFullLegacyOperationalSet) {
-    effective.add("dashboard:read");
-    effective.add("reports:read");
-    effective.add("documents:read");
-    effective.add("documents:review");
-    effective.add("documents:upload");
-    effective.add("documents:scan");
-    effective.add("availability:read");
-    effective.add("availability:manage");
-    effective.add("caregivers:schedule");
-    effective.add("attendance:read");
-    effective.add("attendance:manage");
-  }
-
-  return Array.from(effective);
+  return evaluateAdminPermissionResolution(role, rawPermissions)
+    .effectivePermissions;
 }
 
 /**

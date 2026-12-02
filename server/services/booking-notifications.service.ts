@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { db, type DbClientOrTx } from "../../config/db";
 import { bookingNotificationOutbox } from "../../config/schema";
+import { sanitizeErrorForServerLog } from "../config/runtime-config";
 import {
   type BookingEmailTestInterceptor,
   processNotificationOutboxBatch,
@@ -115,21 +116,73 @@ export function setBookingEmailInterceptorForTests(
  * Post-commit outbox dispatcher. MUST ONLY be invoked AFTER a booking transaction commits.
  * Delegates to the lease-based `processNotificationOutboxBatch` worker so concurrent
  * instances never double-claim rows or duplicate in-app notifications.
- * Delivery errors never roll back or corrupt the already-committed booking.
+ *
+ * Phase 3.2 Guarantee:
+ * - Catches any unexpected worker, DB, or SMTP error after commit.
+ * - Logs redacted operational diagnostics and preserves outbox items in a retryable state
+ *   with `lastError` and backoff metadata.
+ * - NEVER throws or turns an already-committed booking/checkout into an apparent API failure.
  */
 export async function flushBookingNotificationOutbox(
   outboxIds: string[]
-): Promise<{ delivered: number; failed: number }> {
+): Promise<{
+  delivered: number;
+  failed: number;
+  deferredForRetry?: boolean;
+  errorSummary?: string;
+}> {
   const validIds = outboxIds.filter(Boolean);
   if (validIds.length === 0) return { delivered: 0, failed: 0 };
 
-  const result = await processNotificationOutboxBatch({
-    outboxIds: validIds,
-    batchSize: validIds.length,
-  });
+  try {
+    const result = await processNotificationOutboxBatch({
+      outboxIds: validIds,
+      batchSize: validIds.length,
+    });
 
-  return {
-    delivered: result.delivered,
-    failed: result.retryScheduled + result.permanentlyFailed,
-  };
+    return {
+      delivered: result.delivered,
+      failed: result.retryScheduled + result.permanentlyFailed,
+    };
+  } catch (err) {
+    const safeError = sanitizeErrorForServerLog(err).slice(0, 500);
+    console.error("[Post-Commit Notification Outbox Dispatch Error]", {
+      outboxCount: validIds.length,
+      error: safeError,
+    });
+
+    // Best-effort recovery: release any active worker lease and ensure items remain retryable
+    try {
+      const now = new Date();
+      const nextRetry = new Date(now.getTime() + 30_000);
+      await db
+        .update(bookingNotificationOutbox)
+        .set({
+          status: "RETRY_SCHEDULED",
+          claimedByWorkerId: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          nextAttemptAt: nextRetry,
+          lastError: safeError,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            inArray(bookingNotificationOutbox.id, validIds),
+            ne(bookingNotificationOutbox.status, "DELIVERED")
+          )
+        );
+    } catch (innerErr) {
+      console.error("[Post-Commit Outbox Lease Recovery Warning]", {
+        error: sanitizeErrorForServerLog(innerErr).slice(0, 300),
+      });
+    }
+
+    return {
+      delivered: 0,
+      failed: validIds.length,
+      deferredForRetry: true,
+      errorSummary: safeError,
+    };
+  }
 }

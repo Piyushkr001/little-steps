@@ -1,5 +1,5 @@
-import { and, eq, inArray } from "drizzle-orm";
-import { db } from "../../config/db";
+import { and, eq, gt, inArray, lt } from "drizzle-orm";
+import { db, type DbClientOrTx } from "../../config/db";
 import {
   attendanceEvents,
   bookingAllocations,
@@ -8,9 +8,11 @@ import {
   caregiverAssignments,
   caregivers,
   caregiverShifts,
+  centerAvailabilityExceptions,
   centerBookingPolicies,
   centers,
   children,
+  providers,
 } from "../../config/schema";
 import type { AuthenticatedAdmin } from "../../lib/admin/types";
 import { AdminAuthError } from "./admin-auth.service";
@@ -19,13 +21,26 @@ import {
   acquireCenterCapacityLocks,
   CAPACITY_CONSUMING_ALLOCATION_STATUSES,
   computePeakAllocatedUnits,
+  evaluateSubintervalCapacityTimeline,
+  parseCaregiverRatio,
 } from "./capacity.service";
 import {
   ACTIVE_SHIFT_STATUSES,
+  evaluateCaregiverCoverageForInterval,
   evaluateCaregiverEligibility,
 } from "./caregiver-scheduling.service";
 import { evaluateChildAgeEligibility } from "./child-eligibility.service";
 import { intervalsOverlap, isValidIanaTimeZone } from "./timezone.utils";
+
+async function lockRowForUpdate<T>(queryBuilder: {
+  for?: (strength: "update") => Promise<T[]>;
+  then: PromiseLike<T[]>["then"];
+}): Promise<T[]> {
+  if (typeof queryBuilder.for === "function") {
+    return queryBuilder.for("update");
+  }
+  return queryBuilder as unknown as Promise<T[]>;
+}
 
 export type ReconciliationProposedActionType =
   | "CREATE_MISSING_ALLOCATION"
@@ -593,6 +608,13 @@ export async function executeHistoricalBookingReconciliation(params: {
       appliedAllocationsSynced: 0,
       appliedDuplicatesReleased: 0,
       appliedOrphanAssignmentsReleased: 0,
+      staleOrConflictingSkippedCount: 0,
+      skippedStaleOrConflicting: [] as Array<{
+        bookingId: string;
+        bookingReference: string;
+        action: string;
+        reasons: string[];
+      }>,
       plannedActions: executableItems,
       manualReviewItems: skippedManualItems,
     };
@@ -611,13 +633,22 @@ export async function executeHistoricalBookingReconciliation(params: {
     let appliedAllocationsSynced = 0;
     let appliedDuplicatesReleased = 0;
     let appliedOrphanAssignmentsReleased = 0;
+    const skippedStaleOrConflicting: Array<{
+      bookingId: string;
+      bookingReference: string;
+      action: string;
+      reasons: string[];
+    }> = [];
 
     for (const planItem of executableItems) {
-      const [bk] = await tx
-        .select()
-        .from(bookings)
-        .where(eq(bookings.id, planItem.bookingId))
-        .limit(1);
+      // Reload booking with FOR UPDATE lock inside the transaction
+      const [bk] = await lockRowForUpdate(
+        tx
+          .select()
+          .from(bookings)
+          .where(eq(bookings.id, planItem.bookingId))
+          .limit(1)
+      );
       if (!bk) continue;
 
       const currentActiveAllocs = await tx
@@ -633,28 +664,207 @@ export async function executeHistoricalBookingReconciliation(params: {
         );
 
       if (planItem.action === "CREATE_MISSING_ALLOCATION") {
-        // Idempotency inside tx: skip if another reconciliation already created an active allocation
-        if (currentActiveAllocs.length > 0 || !planItem.proposedAgeGroup) {
+        const recheckReasons: string[] = [];
+
+        // 1. Check for existing or concurrent allocations (idempotency inside tx)
+        if (currentActiveAllocs.length > 0) {
           continue;
         }
+
+        // 2. Revalidate booking status & future/active attendance window
+        const stillEligibleStatus =
+          (bk.status === "CONFIRMED" && bk.endTime.getTime() > now.getTime()) ||
+          bk.status === "CHECKED_IN";
+        if (!stillEligibleStatus) {
+          recheckReasons.push(
+            `Booking status transitioned to ${bk.status} (or ended) before execution.`
+          );
+        }
+
+        // 3. Revalidate booking interval
+        if (bk.endTime.getTime() <= bk.startTime.getTime()) {
+          recheckReasons.push(
+            "Invalid booking interval (endTime <= startTime)."
+          );
+        }
+
+        // 4. Reload and validate centre & provider operational eligibility
         const [center] = await tx
           .select()
           .from(centers)
           .where(eq(centers.id, bk.centerId))
           .limit(1);
-        if (!center) continue;
 
-        const overlappingAllocs = await tx
-          .select()
-          .from(bookingAllocations)
-          .where(eq(bookingAllocations.centerId, bk.centerId));
-        const peak = computePeakAllocatedUnits(
-          overlappingAllocs,
-          bk.startTime,
-          bk.endTime,
-          { now }
-        );
-        if (peak + 1 > center.approvedCapacity) {
+        if (
+          !center ||
+          center.verificationStatus !== "APPROVED" ||
+          center.listingStatus !== "ACTIVE" ||
+          !isValidIanaTimeZone(center.timezone)
+        ) {
+          recheckReasons.push(
+            "Daycare centre is no longer approved, active, or configured with a valid IANA timezone."
+          );
+        }
+
+        if (center) {
+          const [provider] = await tx
+            .select()
+            .from(providers)
+            .where(eq(providers.id, center.providerId))
+            .limit(1);
+          if (
+            !provider ||
+            provider.verificationStatus !== "APPROVED" ||
+            !provider.subscriptionActive
+          ) {
+            recheckReasons.push(
+              "Parent provider organization is no longer approved and subscription-active."
+            );
+          }
+        }
+
+        // 5. Revalidate child age & age-band eligibility inside tx
+        let verifiedAgeGroup: string | null = null;
+        if (center && recheckReasons.length === 0) {
+          const ageEval = await evaluateChildAgeEligibility(
+            {
+              childId: bk.childId,
+              centerId: center.id,
+              bookingStartTime: bk.startTime,
+              bookingEndTime: bk.endTime,
+              requestedAgeGroup: bk.ageGroup,
+              requireReliableForConfirmation: bk.status === "CONFIRMED",
+            },
+            tx
+          );
+          if (!ageEval.eligible || !ageEval.matchedAgeGroup) {
+            recheckReasons.push(...ageEval.reasons);
+          } else {
+            verifiedAgeGroup = ageEval.matchedAgeGroup;
+          }
+        }
+
+        // 6. Recalculate active capacity rules, current allocations, capacity exceptions, and staffing inside tx
+        if (center && verifiedAgeGroup && recheckReasons.length === 0) {
+          const [activeRules, overlappingAllocs, overlappingExceptions] =
+            await Promise.all([
+              tx
+                .select()
+                .from(capacityRules)
+                .where(
+                  and(
+                    eq(capacityRules.centerId, center.id),
+                    eq(capacityRules.isActive, true)
+                  )
+                ),
+              tx
+                .select()
+                .from(bookingAllocations)
+                .where(
+                  and(
+                    eq(bookingAllocations.centerId, center.id),
+                    inArray(bookingAllocations.status, [
+                      ...CAPACITY_CONSUMING_ALLOCATION_STATUSES,
+                    ]),
+                    lt(bookingAllocations.allocationStart, bk.endTime),
+                    gt(bookingAllocations.allocationEnd, bk.startTime)
+                  )
+                ),
+              tx
+                .select()
+                .from(centerAvailabilityExceptions)
+                .where(
+                  and(
+                    eq(centerAvailabilityExceptions.centerId, center.id),
+                    eq(centerAvailabilityExceptions.isActive, true),
+                    lt(centerAvailabilityExceptions.startTime, bk.endTime),
+                    gt(centerAvailabilityExceptions.endTime, bk.startTime)
+                  )
+                ),
+            ]);
+
+          const rule = activeRules.find(
+            (r) =>
+              r.ageGroup.trim().toLowerCase() ===
+              verifiedAgeGroup!.trim().toLowerCase()
+          );
+
+          if (!rule) {
+            recheckReasons.push(
+              `No active capacity rule found for age group "${verifiedAgeGroup}" at ${center.name}.`
+            );
+          } else {
+            // Check closure/blackout/emergency exceptions
+            const blockingClosure = overlappingExceptions.find((exc) =>
+              ["CLOSURE", "BLACKOUT", "EMERGENCY"].includes(exc.exceptionType)
+            );
+            if (blockingClosure) {
+              recheckReasons.push(
+                `Operational ${blockingClosure.exceptionType} exception overlaps booking interval (${blockingClosure.reason}).`
+              );
+            }
+
+            // Recalculate subinterval capacity including reduced-capacity exceptions
+            const timeline = evaluateSubintervalCapacityTimeline({
+              approvedCenterCapacity: center.approvedCapacity,
+              ageGroup: verifiedAgeGroup,
+              ageGroupMaxChildren: rule.maxChildren,
+              startTime: bk.startTime,
+              endTime: bk.endTime,
+              allocations: overlappingAllocs,
+              exceptions: overlappingExceptions,
+              excludeBookingId: bk.id,
+              now,
+            });
+
+            if (timeline.centerRemainingCapacity < 1) {
+              recheckReasons.push(
+                `Insufficient centre capacity during interval (remaining=${timeline.centerRemainingCapacity}, effectiveCap=${timeline.effectiveCenterCapacity}).`
+              );
+            }
+            if (
+              timeline.ageGroupMaxCapacity !== null &&
+              timeline.ageGroupRemainingCapacity < 1
+            ) {
+              recheckReasons.push(
+                `Insufficient "${verifiedAgeGroup}" age-group capacity during interval (remaining=${timeline.ageGroupRemainingCapacity}, effectiveCap=${timeline.ageGroupMaxCapacity}).`
+              );
+            }
+
+            // Validate caregiver staffing & ratio requirements across interval
+            const ratio = parseCaregiverRatio(rule);
+            const staffing = await evaluateCaregiverCoverageForInterval(
+              {
+                centerId: center.id,
+                ageGroup: verifiedAgeGroup,
+                startTime: bk.startTime,
+                endTime: bk.endTime,
+                existingAgeGroupPeakChildren: 0,
+                overlappingAllocations: overlappingAllocs,
+                requestedChildrenCount: 1,
+                ratio,
+                excludeBookingId: bk.id,
+                now,
+              },
+              tx
+            );
+
+            if (!staffing.sufficient) {
+              recheckReasons.push(...staffing.blockingReasons);
+            }
+          }
+        }
+
+        if (recheckReasons.length > 0 || !verifiedAgeGroup) {
+          skippedStaleOrConflicting.push({
+            bookingId: bk.id,
+            bookingReference: bk.bookingReference,
+            action: planItem.action,
+            reasons:
+              recheckReasons.length > 0
+                ? recheckReasons
+                : ["Unable to verify target age group during transactional recheck."],
+          });
           continue;
         }
 
@@ -663,7 +873,7 @@ export async function executeHistoricalBookingReconciliation(params: {
         await tx.insert(bookingAllocations).values({
           bookingId: bk.id,
           centerId: bk.centerId,
-          ageGroup: planItem.proposedAgeGroup,
+          ageGroup: verifiedAgeGroup,
           allocationStart: bk.startTime,
           allocationEnd: bk.endTime,
           capacityUnits: 1,
@@ -671,10 +881,10 @@ export async function executeHistoricalBookingReconciliation(params: {
           createdAt: now,
           updatedAt: now,
         });
-        if (!bk.ageGroup) {
+        if (!bk.ageGroup || bk.ageGroup !== verifiedAgeGroup) {
           await tx
             .update(bookings)
-            .set({ ageGroup: planItem.proposedAgeGroup, updatedAt: now })
+            .set({ ageGroup: verifiedAgeGroup, updatedAt: now })
             .where(eq(bookings.id, bk.id));
         }
         appliedAllocationsCreated++;
@@ -693,16 +903,39 @@ export async function executeHistoricalBookingReconciliation(params: {
           appliedDuplicatesReleased++;
         }
       } else if (planItem.action === "SYNC_ALLOCATION_STATUS") {
-        if (!planItem.proposedAllocationStatus) continue;
+        const isTerminal = [
+          "CANCELLED",
+          "REJECTED",
+          "EXPIRED",
+          "COMPLETED",
+          "NO_SHOW",
+        ].includes(bk.status);
+        const expectedStatus = isTerminal
+          ? bk.status === "CANCELLED"
+            ? "CANCELLED"
+            : "RELEASED"
+          : bk.status === "CHECKED_IN"
+            ? "CHECKED_IN"
+            : null;
+        if (!expectedStatus) {
+          skippedStaleOrConflicting.push({
+            bookingId: bk.id,
+            bookingReference: bk.bookingReference,
+            action: planItem.action,
+            reasons: [
+              `Booking status changed to ${bk.status}; status sync skipped.`,
+            ],
+          });
+          continue;
+        }
         for (const alloc of currentActiveAllocs) {
-          if (alloc.status === planItem.proposedAllocationStatus) continue;
+          if (alloc.status === expectedStatus) continue;
           const isRelease =
-            planItem.proposedAllocationStatus === "RELEASED" ||
-            planItem.proposedAllocationStatus === "CANCELLED";
+            expectedStatus === "RELEASED" || expectedStatus === "CANCELLED";
           await tx
             .update(bookingAllocations)
             .set({
-              status: planItem.proposedAllocationStatus,
+              status: expectedStatus,
               ...(isRelease
                 ? {
                     releasedAt: now,
@@ -715,6 +948,22 @@ export async function executeHistoricalBookingReconciliation(params: {
           appliedAllocationsSynced++;
         }
       } else if (planItem.action === "RELEASE_ORPHANED_ASSIGNMENT") {
+        const isTerminal = [
+          "CANCELLED",
+          "REJECTED",
+          "EXPIRED",
+          "COMPLETED",
+          "NO_SHOW",
+        ].includes(bk.status);
+        if (!isTerminal) {
+          skippedStaleOrConflicting.push({
+            bookingId: bk.id,
+            bookingReference: bk.bookingReference,
+            action: planItem.action,
+            reasons: [`Booking status is ${bk.status} (not terminal).`],
+          });
+          continue;
+        }
         const released = await tx
           .update(caregiverAssignments)
           .set({ status: "RELEASED", updatedAt: now })
@@ -736,7 +985,7 @@ export async function executeHistoricalBookingReconciliation(params: {
         action: "HISTORICAL_BOOKING_RECONCILIATION_EXECUTED",
         entityType: "BOOKING_RECONCILIATION",
         entityId: null,
-        summary: `Executed controlled historical booking reconciliation (created=${appliedAllocationsCreated}, synced=${appliedAllocationsSynced}, deduped=${appliedDuplicatesReleased}, orphansReleased=${appliedOrphanAssignmentsReleased}). Reason: ${params.reason}`,
+        summary: `Executed controlled historical booking reconciliation (created=${appliedAllocationsCreated}, synced=${appliedAllocationsSynced}, deduped=${appliedDuplicatesReleased}, orphansReleased=${appliedOrphanAssignmentsReleased}, skippedStale=${skippedStaleOrConflicting.length}). Reason: ${params.reason}`,
         newState: {
           dryRun: false,
           reason: params.reason,
@@ -744,6 +993,7 @@ export async function executeHistoricalBookingReconciliation(params: {
           appliedAllocationsSynced,
           appliedDuplicatesReleased,
           appliedOrphanAssignmentsReleased,
+          staleOrConflictingSkippedCount: skippedStaleOrConflicting.length,
           skippedManualCount: skippedManualItems.length,
         },
         ipAddress: params.ipAddress,
@@ -756,11 +1006,14 @@ export async function executeHistoricalBookingReconciliation(params: {
       dryRun: false,
       executedAt: now.toISOString(),
       plannedActionsCount: executableItems.length,
-      manualReviewCount: skippedManualItems.length,
+      manualReviewCount:
+        skippedManualItems.length + skippedStaleOrConflicting.length,
       appliedAllocationsCreated,
       appliedAllocationsSynced,
       appliedDuplicatesReleased,
       appliedOrphanAssignmentsReleased,
+      staleOrConflictingSkippedCount: skippedStaleOrConflicting.length,
+      skippedStaleOrConflicting,
       plannedActions: executableItems,
       manualReviewItems: skippedManualItems,
     };

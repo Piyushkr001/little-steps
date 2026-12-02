@@ -16,6 +16,13 @@ export type AgeCalculationBasis =
   | "VERIFIED_AGE_MONTHS"
   | "LEGACY_CREATED_AT_SNAPSHOT";
 
+export type AgeVerificationClassification =
+  | "VERIFIED_DATE_OF_BIRTH"
+  | "VERIFIED_AGE_SNAPSHOT"
+  | "LEGACY_HISTORICAL_SNAPSHOT"
+  | "UNVERIFIED_AGE"
+  | "INVALID_OR_CONFLICTING";
+
 export interface ChildAgeEligibilityEvaluation {
   eligible: boolean;
   reliableForConfirmation: boolean;
@@ -25,6 +32,7 @@ export interface ChildAgeEligibilityEvaluation {
   calculatedAgeMonthsAtEnd: number;
   ageCalculationBasis: AgeCalculationBasis;
   ageVerificationStatus: string;
+  ageVerificationClassification?: AgeVerificationClassification;
   storedAgeGroup: string;
   matchedAgeGroup: string | null;
   matchedRule: {
@@ -181,13 +189,32 @@ export async function evaluateChildAgeEligibility(
   let calculatedAgeMonthsAtStart = child.ageMonths;
   let calculatedAgeMonthsAtEnd = child.ageMonths;
   let ageCalculationBasis: AgeCalculationBasis = "LEGACY_CREATED_AT_SNAPSHOT";
+  let ageVerificationClassification: AgeVerificationClassification =
+    "LEGACY_HISTORICAL_SNAPSHOT";
   let reliableForConfirmation = true;
+  let hasInvalidOrConflictingAgeData = false;
   let elapsedMonthsFromSnapshot = 0;
+
+  const isIndependentlyVerifiedSource =
+    child.ageVerificationSource === "DOCUMENT_VERIFIED" ||
+    child.ageVerificationSource === "ADMIN_VERIFIED";
 
   if (child.ageVerificationSource === "UNVERIFIED") {
     reliableForConfirmation = false;
+    ageVerificationClassification = "UNVERIFIED_AGE";
     warnings.push(
       "Child age record is explicitly marked UNVERIFIED; verify child date of birth before confirming."
+    );
+  } else if (
+    (child.ageVerificationSource === "GUARDIAN_ATTESTED" ||
+      child.ageVerificationSource === "PARENT_DECLARED") &&
+    !child.dateOfBirth
+  ) {
+    // Do NOT treat a recently updated guardian-declared age snapshot as independently verified
+    reliableForConfirmation = false;
+    ageVerificationClassification = "UNVERIFIED_AGE";
+    warnings.push(
+      "Child age snapshot is guardian-attested without an independently verified date of birth or administrator verification."
     );
   }
 
@@ -196,8 +223,15 @@ export async function evaluateChildAgeEligibility(
     if (!dobCal) {
       reasons.push("Stored child date of birth is malformed; expected YYYY-MM-DD.");
       reliableForConfirmation = false;
+      hasInvalidOrConflictingAgeData = true;
+      ageVerificationClassification = "INVALID_OR_CONFLICTING";
     } else {
       ageCalculationBasis = "DATE_OF_BIRTH";
+      if (isIndependentlyVerifiedSource || child.ageVerificationSource === null) {
+        ageVerificationClassification = "VERIFIED_DATE_OF_BIRTH";
+      } else if (ageVerificationClassification !== "UNVERIFIED_AGE") {
+        ageVerificationClassification = "VERIFIED_DATE_OF_BIRTH";
+      }
       calculatedAgeMonthsAtStart = completedMonthsBetween(dobCal, startCal);
       calculatedAgeMonthsAtEnd = completedMonthsBetween(dobCal, endCal);
 
@@ -206,6 +240,8 @@ export async function evaluateChildAgeEligibility(
           "Booking start date precedes the child's recorded date of birth."
         );
         reliableForConfirmation = false;
+        hasInvalidOrConflictingAgeData = true;
+        ageVerificationClassification = "INVALID_OR_CONFLICTING";
       }
 
       // Detect gross contradiction between stored ageMonths at verification/creation and DOB (> 2 months drift at reference time)
@@ -219,10 +255,22 @@ export async function evaluateChildAgeEligibility(
       }
     }
   } else {
-    const referenceDate = child.ageVerifiedAt ?? child.createdAt;
-    ageCalculationBasis = child.ageVerifiedAt
-      ? "VERIFIED_AGE_MONTHS"
-      : "LEGACY_CREATED_AT_SNAPSHOT";
+    const referenceDate =
+      isIndependentlyVerifiedSource && child.ageVerifiedAt
+        ? child.ageVerifiedAt
+        : child.createdAt;
+    ageCalculationBasis =
+      isIndependentlyVerifiedSource && child.ageVerifiedAt
+        ? "VERIFIED_AGE_MONTHS"
+        : "LEGACY_CREATED_AT_SNAPSHOT";
+
+    if (
+      isIndependentlyVerifiedSource &&
+      child.ageVerifiedAt &&
+      ageVerificationClassification !== "UNVERIFIED_AGE"
+    ) {
+      ageVerificationClassification = "VERIFIED_AGE_SNAPSHOT";
+    }
 
     const refCal = getCalendarTripletAtInstant(referenceDate, center.timezone);
     const rawElapsedStart = completedMonthsBetween(refCal, startCal);
@@ -245,6 +293,7 @@ export async function evaluateChildAgeEligibility(
     // Without DOB, an unverified snapshot > 18 months old cannot reliably establish exact age
     if (elapsedMonthsFromSnapshot > 18) {
       reliableForConfirmation = false;
+      ageVerificationClassification = "UNVERIFIED_AGE";
       warnings.push(
         `Child age snapshot is ${elapsedMonthsFromSnapshot} months old without a date of birth; verify child age before confirming.`
       );
@@ -325,10 +374,14 @@ export async function evaluateChildAgeEligibility(
         `Child profile has contradictory age data: recorded age (${child.ageMonths} months) conflicts with stored age group "${child.ageGroup}" (${storedRule.minAgeMonths ?? 0}–${storedRule.maxAgeMonths ?? "max"} months). Verify child age before booking.`
       );
       reliableForConfirmation = false;
+      hasInvalidOrConflictingAgeData = true;
+      ageVerificationClassification = "INVALID_OR_CONFLICTING";
     }
 
     if (matchingBounded.length === 0) {
-      // Check if child crossed an age boundary DURING the booking interval itself
+      // Conservative Phase 3.2 policy: if a child crosses an age-band boundary DURING the
+      // booking interval (e.g., birthday during an overnight or multi-day stay), NEVER silently
+      // allocate the entire booking under the final age group. Reject with explicit guidance!
       const startMatch = boundedRules.find((r) =>
         ruleMatchesAgeMonths(r, calculatedAgeMonthsAtStart)
       );
@@ -336,11 +389,10 @@ export async function evaluateChildAgeEligibility(
         ruleMatchesAgeMonths(r, calculatedAgeMonthsAtEnd)
       );
       if (startMatch && endMatch && startMatch.id !== endMatch.id) {
-        // Use the end-of-interval category or warn if incompatible
-        matchedRule = endMatch;
+        matchedRule = null;
         crossedAgeGroupThreshold = true;
-        warnings.push(
-          `Child transitions from "${startMatch.ageGroup}" to "${endMatch.ageGroup}" during the requested interval; evaluated under "${endMatch.ageGroup}".`
+        reasons.push(
+          `Child crosses an age-band boundary during this booking interval (transitions from "${startMatch.ageGroup}" at ${calculatedAgeMonthsAtStart} months on start to "${endMatch.ageGroup}" at ${calculatedAgeMonthsAtEnd} months on end in ${center.timezone}). Split into separate bookings per age category so capacity and caregiver ratios remain accurate across both bands.`
         );
       } else {
         const minSupported = Math.min(
@@ -349,8 +401,11 @@ export async function evaluateChildAgeEligibility(
         const maxSupported = Math.max(
           ...boundedRules.map((r) => r.maxAgeMonths ?? 240)
         );
+        const offendingAge = !startMatch
+          ? calculatedAgeMonthsAtStart
+          : calculatedAgeMonthsAtEnd;
         reasons.push(
-          `Child age (${calculatedAgeMonthsAtStart} months at booking date) is outside ${center.name}'s supported age ranges (${minSupported}–${maxSupported} months).`
+          `Child age (${offendingAge} months during booking interval) is outside ${center.name}'s supported age ranges (${minSupported}–${maxSupported} months).`
         );
       }
     } else {
@@ -443,6 +498,9 @@ export async function evaluateChildAgeEligibility(
     ageVerificationStatus:
       child.ageVerificationSource ??
       (child.dateOfBirth ? "DATE_OF_BIRTH_RECORDED" : "SNAPSHOT_ONLY"),
+    ageVerificationClassification: hasInvalidOrConflictingAgeData
+      ? "INVALID_OR_CONFLICTING"
+      : ageVerificationClassification,
     storedAgeGroup: child.ageGroup,
     matchedAgeGroup: matchedRule?.ageGroup ?? null,
     matchedRule: matchedRule

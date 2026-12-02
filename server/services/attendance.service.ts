@@ -22,6 +22,7 @@ import {
   checkScopedIdempotencyInsideTx,
   formatActorScopedColumnKey,
   recordScopedIdempotencyCompletionInsideTx,
+  resolveAuthenticatedActorIdentity,
 } from "./booking-idempotency.service";
 import {
   enqueueBookingNotification,
@@ -93,8 +94,14 @@ export async function checkInChild(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
-  const actorId = params.actingProviderId || params.admin.id;
-  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+  const {
+    actorUserId: actorId,
+    actorScope,
+    providerId: scopedProviderId,
+  } = resolveAuthenticatedActorIdentity({
+    authenticatedUserId: params.admin.id,
+    actingProviderId: params.actingProviderId,
+  });
 
   const txResult = await db.transaction(async (tx) => {
     const [preBooking] = await tx
@@ -107,15 +114,20 @@ export async function checkInChild(params: {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
 
+    const effectiveCenterId = params.centerId ?? preBooking.centerId;
+    const effectiveProviderId = scopedProviderId ?? preBooking.providerId;
+
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: effectiveProviderId,
+      centerId: effectiveCenterId,
       operation: "CHECK_IN",
       targetResourceId: params.bookingId,
       idempotencyKey: params.idempotencyKey,
       payload: {
         bookingId: params.bookingId,
-        centerId: params.centerId ?? preBooking.centerId,
+        centerId: effectiveCenterId,
         childId: params.childId ?? preBooking.childId,
         authorizedGuardianName: params.authorizedGuardianName,
         authorizedGuardianRelationship: params.authorizedGuardianRelationship,
@@ -395,6 +407,8 @@ export async function checkInChild(params: {
     await recordScopedIdempotencyCompletionInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: effectiveProviderId,
+      centerId: booking.centerId,
       operation: "CHECK_IN",
       targetResourceId: booking.id,
       key: idemp.key,
@@ -452,10 +466,11 @@ export async function checkOutChild(params: {
   authorizedPickupId?: string | null;
   guardianPin?: string;
   emergencyOverride?: {
-    reason: string;
-    secondApproverAdminId: string;
-    identityDocumentVerified: boolean;
-    identityVerificationNotes: string;
+    emergencyRequestId?: string;
+    reason?: string;
+    secondApproverAdminId?: string;
+    identityDocumentVerified?: boolean;
+    identityVerificationNotes?: string;
   };
   notes?: string;
   idempotencyKey?: string;
@@ -472,8 +487,14 @@ export async function checkOutChild(params: {
     );
   }
 
-  const actorId = params.actingProviderId || params.admin.id;
-  const actorScope = params.actingProviderId ? "PROVIDER" : "ADMIN";
+  const {
+    actorUserId: actorId,
+    actorScope,
+    providerId: scopedProviderId,
+  } = resolveAuthenticatedActorIdentity({
+    authenticatedUserId: params.admin.id,
+    actingProviderId: params.actingProviderId,
+  });
 
   const txResult = await db.transaction(async (tx) => {
     const [preBooking] = await tx
@@ -486,20 +507,26 @@ export async function checkOutChild(params: {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
 
+    const effectiveCenterId = params.centerId ?? preBooking.centerId;
+    const effectiveProviderId = scopedProviderId ?? preBooking.providerId;
+
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: effectiveProviderId,
+      centerId: effectiveCenterId,
       operation: "CHECK_OUT",
       targetResourceId: params.bookingId,
       idempotencyKey: params.idempotencyKey,
       payload: {
         bookingId: params.bookingId,
-        centerId: params.centerId ?? preBooking.centerId,
+        centerId: effectiveCenterId,
         childId: params.childId ?? preBooking.childId,
         authorizedGuardianName: params.authorizedGuardianName,
         authorizedGuardianRelationship: params.authorizedGuardianRelationship,
         pickupVerificationMethod: params.pickupVerificationMethod,
         authorizedPickupId: params.authorizedPickupId ?? null,
+        emergencyRequestId: params.emergencyOverride?.emergencyRequestId ?? null,
       },
     });
 
@@ -709,6 +736,7 @@ export async function checkOutChild(params: {
         pickupVerified: true,
         authorizedPickupId: pickupResult.authorizedPickupId,
         overrideApprovedBy: pickupResult.overrideApprovedBy,
+        emergencyApprovalRequestId: pickupResult.emergencyApprovalRequestId,
         overrideReason: pickupResult.overrideReason,
         notes: latePickup
           ? `${params.notes ? `${params.notes} ` : ""}(Late pickup: ${lateMinutes} min past scheduled end)`
@@ -746,6 +774,7 @@ export async function checkOutChild(params: {
           authorizationBasis: pickupResult.authorizationBasis,
           authorizedPickupId: pickupResult.authorizedPickupId,
           overrideApprovedBy: pickupResult.overrideApprovedBy,
+          emergencyApprovalRequestId: pickupResult.emergencyApprovalRequestId,
           attendanceEventId: createdEvent.id,
           physicalOccupancy: newPhysicalOccupancy,
         },
@@ -774,6 +803,8 @@ export async function checkOutChild(params: {
     await recordScopedIdempotencyCompletionInsideTx(tx, {
       actorId,
       actorScope,
+      providerId: effectiveProviderId,
+      centerId: booking.centerId,
       operation: "CHECK_OUT",
       targetResourceId: booking.id,
       key: idemp.key,

@@ -1,11 +1,14 @@
 import { and, desc, eq, gt, inArray, lt, ne } from "drizzle-orm";
 import { db, type DbClientOrTx } from "../../config/db";
 import {
+  bookingAllocations,
   bookings,
+  capacityRules,
   caregiverAssignments,
   caregivers,
   caregiverShifts,
   type CaregiverShiftBreak,
+  centerBookingPolicies,
   centers,
 } from "../../config/schema";
 import type {
@@ -21,7 +24,9 @@ import {
 import {
   acquireCenterCapacityLocks,
   type AllocationIntervalLike,
+  CAPACITY_CONSUMING_ALLOCATION_STATUSES,
   type ParsedCaregiverRatio,
+  parseCaregiverRatio,
 } from "./capacity.service";
 import { intervalsOverlap } from "./timezone.utils";
 
@@ -1040,6 +1045,404 @@ export async function cancelCaregiverShift(params: {
   });
 }
 
+async function lockRowForUpdate<T>(queryBuilder: {
+  for?: (strength: "update") => Promise<T[]>;
+  then: PromiseLike<T[]>["then"];
+}): Promise<T[]> {
+  if (typeof queryBuilder.for === "function") {
+    return queryBuilder.for("update");
+  }
+  return queryBuilder as unknown as Promise<T[]>;
+}
+
+/**
+ * Authoritative, single-source caregiver assignment validator & writer inside an active
+ * PostgreSQL transaction (`tx`). Shared across booking confirmation, rescheduling,
+ * manual caregiver assignment, and reassignment recovery.
+ *
+ * Enforces:
+ * 1. Caregiver belongs to `centerId`, is `isActive`, `VERIFIED` (not `SUSPENDED`), and non-expired.
+ * 2. Active uninterrupted shift (`SCHEDULED` or `ACTIVE`) covers `[startTime, endTime)` without break overlap.
+ * 3. Shift supports `ageGroup`.
+ * 4. Prevents duplicate active assignment of the same caregiver to the same booking.
+ * 5. Enforces the most restrictive applicable supervision limit:
+ *    `Math.min(coveringShift.maxConcurrentChildren, parsedRatio.childrenPerStaff)`.
+ */
+export async function validateAndCreateCaregiverAssignmentInsideTx(
+  tx: DbClientOrTx,
+  params: {
+    bookingId: string;
+    centerId: string;
+    ageGroup: string;
+    startTime: Date;
+    endTime: Date;
+    caregiverId: string;
+    shiftId?: string;
+    assignmentStatus?: "ASSIGNED" | "ACTIVE";
+    assignedBy: string;
+    now: Date;
+  }
+) {
+  const [cgRows, activeRules] = await Promise.all([
+    tx
+      .select()
+      .from(caregivers)
+      .where(eq(caregivers.id, params.caregiverId))
+      .limit(1),
+    tx
+      .select()
+      .from(capacityRules)
+      .where(
+        and(
+          eq(capacityRules.centerId, params.centerId),
+          eq(capacityRules.isActive, true)
+        )
+      ),
+  ]);
+
+  const cg = cgRows[0];
+  if (!cg) {
+    throw new AdminAuthError(
+      "CAREGIVER_NOT_FOUND",
+      "Caregiver not found.",
+      404
+    );
+  }
+
+  if (cg.centerId !== params.centerId) {
+    throw new AdminAuthError(
+      "CAREGIVER_INELIGIBLE",
+      `Caregiver ${cg.fullName} does not belong to this daycare centre.`,
+      400
+    );
+  }
+
+  const elig = evaluateCaregiverEligibility(
+    cg,
+    params.centerId,
+    params.endTime
+  );
+  if (!elig.eligible) {
+    throw new AdminAuthError(
+      "CAREGIVER_INELIGIBLE",
+      elig.reasons.join(" "),
+      400
+    );
+  }
+
+  const normAgeGroup = params.ageGroup.trim().toLowerCase();
+  const matchedRule = activeRules.find(
+    (r) => r.ageGroup.trim().toLowerCase() === normAgeGroup
+  );
+  const parsedRatio = matchedRule ? parseCaregiverRatio(matchedRule) : null;
+
+  const shifts = await tx
+    .select()
+    .from(caregiverShifts)
+    .where(
+      and(
+        eq(caregiverShifts.caregiverId, cg.id),
+        eq(caregiverShifts.centerId, params.centerId),
+        inArray(caregiverShifts.status, [...ACTIVE_SHIFT_STATUSES]),
+        lt(caregiverShifts.shiftStart, params.endTime),
+        gt(caregiverShifts.shiftEnd, params.startTime)
+      )
+    );
+
+  const coveringShift = shifts.find((s) => {
+    if (params.shiftId && s.id !== params.shiftId) return false;
+    const supportsGroup =
+      normAgeGroup === "general" ||
+      (s.supportedAgeGroups ?? []).some(
+        (g) => g.trim().toLowerCase() === normAgeGroup
+      );
+    return (
+      supportsGroup &&
+      shiftCoversIntervalWithoutBreakGap(s, params.startTime, params.endTime)
+    );
+  });
+
+  if (!coveringShift) {
+    throw new AdminAuthError(
+      "CAREGIVER_SHIFT_COVERAGE_MISSING",
+      `Caregiver ${cg.fullName} does not have an active uninterrupted shift (without scheduled break gaps) covering this booking interval and age group "${params.ageGroup}".`,
+      409
+    );
+  }
+
+  const existingAssignments = await tx
+    .select()
+    .from(caregiverAssignments)
+    .where(
+      and(
+        eq(caregiverAssignments.caregiverId, cg.id),
+        inArray(caregiverAssignments.status, [...ACTIVE_ASSIGNMENT_STATUSES]),
+        lt(caregiverAssignments.assignedStart, params.endTime),
+        gt(caregiverAssignments.assignedEnd, params.startTime)
+      )
+    );
+
+  if (existingAssignments.some((a) => a.bookingId === params.bookingId)) {
+    throw new AdminAuthError(
+      "CAREGIVER_ALREADY_ASSIGNED",
+      `Caregiver ${cg.fullName} is already actively assigned to this booking.`,
+      409
+    );
+  }
+
+  const peakAssigned = computePeakCaregiverAssignments(
+    existingAssignments,
+    params.startTime,
+    params.endTime,
+    params.bookingId
+  );
+
+  const maxAllowed = parsedRatio
+    ? Math.min(
+        coveringShift.maxConcurrentChildren,
+        parsedRatio.childrenPerStaff
+      )
+    : coveringShift.maxConcurrentChildren;
+
+  if (peakAssigned >= maxAllowed) {
+    throw new AdminAuthError(
+      "CAREGIVER_SUPERVISION_CAPACITY_EXCEEDED",
+      `Caregiver ${cg.fullName} is already at maximum simultaneous supervision capacity (${peakAssigned}/${maxAllowed}${parsedRatio ? ` under ratio ${parsedRatio.formatted} and shift limit ${coveringShift.maxConcurrentChildren}` : ""}) during this interval.`,
+      409
+    );
+  }
+
+  const [created] = await tx
+    .insert(caregiverAssignments)
+    .values({
+      bookingId: params.bookingId,
+      caregiverId: cg.id,
+      centerId: params.centerId,
+      shiftId: coveringShift.id,
+      ageGroup: params.ageGroup,
+      assignedStart: params.startTime,
+      assignedEnd: params.endTime,
+      status: params.assignmentStatus ?? "ASSIGNED",
+      assignedBy: params.assignedBy,
+      createdAt: params.now,
+      updatedAt: params.now,
+    })
+    .returning();
+
+  return { created, caregiver: cg, coveringShift, maxAllowed };
+}
+
+/**
+ * Recalculates complete interval caregiver & ratio coverage for a booking (and any
+ * overlapping flagged bookings at the same centre) BEFORE clearing `staffingFlagged`.
+ *
+ * `staffingFlagged` is cleared ONLY when:
+ * 1. Every `REASSIGNMENT_REQUIRED` assignment on the booking has been replaced,
+ * 2. Centre `staffingAssignmentMode` (`NAMED_SHIFT_REQUIRED` vs roster) is satisfied, AND
+ * 3. `evaluateCaregiverCoverageForInterval` confirms zero ratio or break subinterval gaps
+ *    across the entire `[booking.startTime, booking.endTime)` window.
+ */
+export async function recalculateBookingStaffingRecoveryInsideTx(
+  tx: DbClientOrTx,
+  params: {
+    centerId: string;
+    primaryBookingId: string;
+    intervalStart: Date;
+    intervalEnd: Date;
+    now: Date;
+  }
+): Promise<{
+  primaryStaffingFlagged: boolean;
+  primaryStaffingFlagReason: string | null;
+  remainingCoverageGaps: string[];
+  outboxIds: string[];
+}> {
+  const [policyRows, activeRules, centerAllocs, candidateBookings, centerAssignments] =
+    await Promise.all([
+      tx
+        .select()
+        .from(centerBookingPolicies)
+        .where(eq(centerBookingPolicies.centerId, params.centerId))
+        .limit(1),
+      tx
+        .select()
+        .from(capacityRules)
+        .where(
+          and(
+            eq(capacityRules.centerId, params.centerId),
+            eq(capacityRules.isActive, true)
+          )
+        ),
+      tx
+        .select()
+        .from(bookingAllocations)
+        .where(
+          and(
+            eq(bookingAllocations.centerId, params.centerId),
+            inArray(bookingAllocations.status, [
+              ...CAPACITY_CONSUMING_ALLOCATION_STATUSES,
+            ]),
+            lt(bookingAllocations.allocationStart, params.intervalEnd),
+            gt(bookingAllocations.allocationEnd, params.intervalStart)
+          )
+        ),
+      tx
+        .select()
+        .from(bookings)
+        .where(
+          and(
+            eq(bookings.centerId, params.centerId),
+            lt(bookings.startTime, params.intervalEnd),
+            gt(bookings.endTime, params.intervalStart)
+          )
+        ),
+      tx
+        .select()
+        .from(caregiverAssignments)
+        .where(
+          and(
+            eq(caregiverAssignments.centerId, params.centerId),
+            lt(caregiverAssignments.assignedStart, params.intervalEnd),
+            gt(caregiverAssignments.assignedEnd, params.intervalStart)
+          )
+        ),
+    ]);
+
+  const policy = policyRows[0] ?? null;
+  const outboxIds: string[] = [];
+  let primaryStaffingFlagged = false;
+  let primaryStaffingFlagReason: string | null = null;
+  let primaryGaps: string[] = [];
+
+  const bookingsToEvaluate = candidateBookings.filter(
+    (b) =>
+      b.id === params.primaryBookingId ||
+      (b.staffingFlagged &&
+        (b.status === "CONFIRMED" || b.status === "CHECKED_IN"))
+  );
+
+  for (const bk of bookingsToEvaluate) {
+    const gaps: string[] = [];
+    const bkAssignments = centerAssignments.filter((a) => a.bookingId === bk.id);
+    const unresolvedReassignments = bkAssignments.filter(
+      (a) => a.status === "REASSIGNMENT_REQUIRED"
+    );
+    const activeNamedAssignments = bkAssignments.filter(
+      (a) => a.status === "ASSIGNED" || a.status === "ACTIVE"
+    );
+
+    if (unresolvedReassignments.length > 0) {
+      gaps.push(
+        `${unresolvedReassignments.length} caregiver assignment(s) still require verified replacement.`
+      );
+    }
+
+    if (
+      policy?.staffingAssignmentMode === "NAMED_SHIFT_REQUIRED" &&
+      activeNamedAssignments.length === 0
+    ) {
+      gaps.push(
+        "Centre policy requires at least one active named shift-verified caregiver assignment."
+      );
+    }
+
+    const ageGroup = bk.ageGroup || "General";
+    const matchedRule = activeRules.find(
+      (r) => r.ageGroup.trim().toLowerCase() === ageGroup.trim().toLowerCase()
+    );
+    const ratio: ParsedCaregiverRatio = matchedRule
+      ? parseCaregiverRatio(matchedRule)
+      : { staffCount: 1, childrenPerStaff: 4, formatted: "1:4" };
+
+    const coverage = await evaluateCaregiverCoverageForInterval(
+      {
+        centerId: bk.centerId,
+        ageGroup,
+        startTime: bk.startTime,
+        endTime: bk.endTime,
+        existingAgeGroupPeakChildren: 0,
+        overlappingAllocations: centerAllocs,
+        requestedChildrenCount: 1,
+        ratio,
+        excludeBookingId: bk.id,
+        now: params.now,
+      },
+      tx
+    );
+
+    if (!coverage.sufficient) {
+      gaps.push(...coverage.blockingReasons);
+    }
+
+    if (gaps.length === 0) {
+      if (bk.staffingFlagged) {
+        await tx
+          .update(bookings)
+          .set({
+            staffingFlagged: false,
+            staffingFlagReason: null,
+            hasConflict: false,
+            updatedAt: params.now,
+          })
+          .where(eq(bookings.id, bk.id));
+      }
+      if (bk.id === params.primaryBookingId) {
+        primaryStaffingFlagged = false;
+        primaryStaffingFlagReason = null;
+        primaryGaps = [];
+      }
+    } else {
+      const updatedReason = `Remaining staffing gap: ${gaps.join(" ")}`;
+      const shouldKeepOrSetFlag =
+        bk.staffingFlagged ||
+        bk.status === "CONFIRMED" ||
+        bk.status === "CHECKED_IN";
+
+      if (shouldKeepOrSetFlag) {
+        await tx
+          .update(bookings)
+          .set({
+            staffingFlagged: true,
+            hasConflict: true,
+            staffingFlagReason: updatedReason,
+            updatedAt: params.now,
+          })
+          .where(eq(bookings.id, bk.id));
+      }
+
+      if (bk.id === params.primaryBookingId) {
+        primaryStaffingFlagged = shouldKeepOrSetFlag;
+        primaryStaffingFlagReason = shouldKeepOrSetFlag ? updatedReason : null;
+        primaryGaps = gaps;
+
+        if (shouldKeepOrSetFlag) {
+          const alertId = await enqueueBookingNotification(
+            {
+              bookingId: bk.id,
+              audienceRole: "ADMIN",
+              eventType: "SCHEDULE_CHANGE_AFFECTED",
+              title: `Partial Staffing Coverage — Gap Remains (${bk.bookingReference})`,
+              message: `A caregiver was assigned to booking ${bk.bookingReference}, but full interval ratio coverage is not yet satisfied. ${updatedReason}`,
+              metadata: {
+                remainingCoverageGaps: gaps,
+              },
+            },
+            tx
+          );
+          if (alertId) outboxIds.push(alertId);
+        }
+      }
+    }
+  }
+
+  return {
+    primaryStaffingFlagged,
+    primaryStaffingFlagReason,
+    remainingCoverageGaps: primaryGaps,
+    outboxIds,
+  };
+}
+
 export async function assignCaregiverToBooking(params: {
   bookingId: string;
   caregiverId: string;
@@ -1049,12 +1452,26 @@ export async function assignCaregiverToBooking(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
-  return db.transaction(async (tx) => {
-    const [booking] = await tx
+  const txResult = await db.transaction(async (tx) => {
+    const [preBooking] = await tx
       .select()
       .from(bookings)
       .where(eq(bookings.id, params.bookingId))
       .limit(1);
+
+    if (!preBooking) {
+      throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
+    }
+
+    await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
+
+    const [booking] = await lockRowForUpdate(
+      tx
+        .select()
+        .from(bookings)
+        .where(eq(bookings.id, params.bookingId))
+        .limit(1)
+    );
 
     if (!booking) {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
@@ -1072,121 +1489,52 @@ export async function assignCaregiverToBooking(params: {
       );
     }
 
-    await acquireCenterCapacityLocks(tx, [booking.centerId]);
-
-    const [cg] = await tx
-      .select()
-      .from(caregivers)
-      .where(eq(caregivers.id, params.caregiverId))
-      .limit(1);
-
-    if (!cg) {
-      throw new AdminAuthError("CAREGIVER_NOT_FOUND", "Caregiver not found.", 404);
-    }
-
-    const elig = evaluateCaregiverEligibility(
-      cg,
-      booking.centerId,
-      booking.endTime
-    );
-    if (!elig.eligible) {
-      throw new AdminAuthError(
-        "CAREGIVER_INELIGIBLE",
-        elig.reasons.join(" "),
-        400
-      );
-    }
-
-    const shifts = await tx
-      .select()
-      .from(caregiverShifts)
-      .where(
-        and(
-          eq(caregiverShifts.caregiverId, cg.id),
-          eq(caregiverShifts.centerId, booking.centerId),
-          inArray(caregiverShifts.status, [...ACTIVE_SHIFT_STATUSES]),
-          lt(caregiverShifts.shiftStart, booking.endTime),
-          gt(caregiverShifts.shiftEnd, booking.startTime)
-        )
-      );
-
+    const now = new Date();
     const ageGroup = booking.ageGroup || "General";
-    const coveringShift = shifts.find((s) => {
-      if (params.shiftId && s.id !== params.shiftId) return false;
-      const supportsGroup =
-        !booking.ageGroup ||
-        (s.supportedAgeGroups ?? []).some(
-          (g) => g.trim().toLowerCase() === ageGroup.trim().toLowerCase()
-        );
-      return (
-        supportsGroup &&
-        shiftCoversIntervalWithoutBreakGap(s, booking.startTime, booking.endTime)
-      );
-    });
 
-    if (!coveringShift) {
-      throw new AdminAuthError(
-        "CAREGIVER_SHIFT_COVERAGE_MISSING",
-        `Caregiver ${cg.fullName} does not have an active uninterrupted shift covering this booking interval and age group.`,
-        409
-      );
-    }
+    const { created, caregiver: cg, coveringShift, maxAllowed } =
+      await validateAndCreateCaregiverAssignmentInsideTx(tx, {
+        bookingId: booking.id,
+        centerId: booking.centerId,
+        ageGroup,
+        startTime: booking.startTime,
+        endTime: booking.endTime,
+        caregiverId: params.caregiverId,
+        shiftId: params.shiftId,
+        assignmentStatus:
+          booking.status === "CHECKED_IN" ? "ACTIVE" : "ASSIGNED",
+        assignedBy: params.admin.id,
+        now,
+      });
 
-    const existingAssignments = await tx
+    // Replace at most ONE pending `REASSIGNMENT_REQUIRED` slot on this booking
+    const pendingReassignments = await tx
       .select()
       .from(caregiverAssignments)
       .where(
         and(
-          eq(caregiverAssignments.caregiverId, cg.id),
-          inArray(caregiverAssignments.status, [...ACTIVE_ASSIGNMENT_STATUSES]),
-          lt(caregiverAssignments.assignedStart, booking.endTime),
-          gt(caregiverAssignments.assignedEnd, booking.startTime)
+          eq(caregiverAssignments.bookingId, booking.id),
+          eq(caregiverAssignments.status, "REASSIGNMENT_REQUIRED")
         )
       );
 
-    const peakAssigned = computePeakCaregiverAssignments(
-      existingAssignments,
-      booking.startTime,
-      booking.endTime,
-      booking.id
-    );
-
-    if (peakAssigned >= coveringShift.maxConcurrentChildren) {
-      throw new AdminAuthError(
-        "CAREGIVER_SUPERVISION_CAPACITY_EXCEEDED",
-        `Caregiver ${cg.fullName} is already at maximum supervision capacity (${peakAssigned}/${coveringShift.maxConcurrentChildren}) during this interval.`,
-        409
-      );
-    }
-
-    const now = new Date();
-    const [created] = await tx
-      .insert(caregiverAssignments)
-      .values({
-        bookingId: booking.id,
-        caregiverId: cg.id,
-        centerId: booking.centerId,
-        shiftId: coveringShift.id,
-        ageGroup,
-        assignedStart: booking.startTime,
-        assignedEnd: booking.endTime,
-        status: booking.status === "CHECKED_IN" ? "ACTIVE" : "ASSIGNED",
-        assignedBy: params.admin.id,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning();
-
-    if (booking.staffingFlagged) {
+    if (pendingReassignments.length > 0) {
       await tx
-        .update(bookings)
+        .update(caregiverAssignments)
         .set({
-          staffingFlagged: false,
-          staffingFlagReason: null,
+          status: "RELEASED",
           updatedAt: now,
         })
-        .where(eq(bookings.id, booking.id));
+        .where(eq(caregiverAssignments.id, pendingReassignments[0]!.id));
     }
+
+    const recovery = await recalculateBookingStaffingRecoveryInsideTx(tx, {
+      centerId: booking.centerId,
+      primaryBookingId: booking.id,
+      intervalStart: booking.startTime,
+      intervalEnd: booking.endTime,
+      now,
+    });
 
     await recordAdminAuditLog(
       {
@@ -1195,11 +1543,14 @@ export async function assignCaregiverToBooking(params: {
         action: "CAREGIVER_ASSIGNED_TO_BOOKING",
         entityType: "BOOKING",
         entityId: booking.id,
-        summary: `Assigned verified caregiver ${cg.fullName} to booking ${booking.bookingReference}`,
+        summary: `Assigned verified caregiver ${cg.fullName} to booking ${booking.bookingReference} (staffingFlagged=${recovery.primaryStaffingFlagged}).`,
         newState: {
           assignmentId: created.id,
           caregiverId: cg.id,
           shiftId: coveringShift.id,
+          maxAllowedSupervision: maxAllowed,
+          staffingFlagged: recovery.primaryStaffingFlagged,
+          remainingCoverageGaps: recovery.remainingCoverageGaps,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -1208,13 +1559,22 @@ export async function assignCaregiverToBooking(params: {
     );
 
     return {
-      ...created,
-      assignedStart: created.assignedStart.toISOString(),
-      assignedEnd: created.assignedEnd.toISOString(),
-      createdAt: created.createdAt.toISOString(),
-      updatedAt: created.updatedAt.toISOString(),
+      assignment: {
+        ...created,
+        assignedStart: created.assignedStart.toISOString(),
+        assignedEnd: created.assignedEnd.toISOString(),
+        createdAt: created.createdAt.toISOString(),
+        updatedAt: created.updatedAt.toISOString(),
+        staffingFlagged: recovery.primaryStaffingFlagged,
+        staffingFlagReason: recovery.primaryStaffingFlagReason,
+        remainingCoverageGaps: recovery.remainingCoverageGaps,
+      },
+      outboxIds: recovery.outboxIds,
     };
   });
+
+  await flushBookingNotificationOutbox(txResult.outboxIds);
+  return txResult.assignment;
 }
 
 export async function getCenterCaregiverCoverage(params: {

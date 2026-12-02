@@ -1,0 +1,2114 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "44993e16-0a6a-45cb-99f8-a7c5001194e5",
+  "prevIds": [
+    "88d10767-9045-4c2c-a7bb-44b5ccfa3009"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "emergency_pickup_approval_requests"
+      ],
+      "writes": [
+        "s|tbl|public.emergency_pickup_approval_requests",
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "e|tbl|public.emergency_pickup_approval_requests",
+        "n|rel|public.emergency_pickup_approval_requests",
+        "n|type|public.emergency_pickup_approval_requests",
+        "n|rel|public.emergency_pickup_approval_requests_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "guardian_verification_outbox"
+      ],
+      "writes": [
+        "s|tbl|public.guardian_verification_outbox",
+        "n|tbl|public.guardian_verification_outbox",
+        "e|tbl|public.guardian_verification_outbox",
+        "n|rel|public.guardian_verification_outbox",
+        "n|type|public.guardian_verification_outbox",
+        "n|rel|public.guardian_verification_outbox_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "attendance_events",
+        "emergency_approval_request_id"
+      ],
+      "writes": [
+        "s|col|public.attendance_events.emergency_approval_request_id",
+        "n|col|public.attendance_events.emergency_approval_request_id",
+        "e|col|public.attendance_events.emergency_approval_request_id"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "authorized_pickups",
+        "challenge_version"
+      ],
+      "writes": [
+        "s|col|public.authorized_pickups.challenge_version",
+        "n|col|public.authorized_pickups.challenge_version",
+        "e|col|public.authorized_pickups.challenge_version"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "authorized_pickups",
+        "guardian_challenge_attempts"
+      ],
+      "writes": [
+        "s|col|public.authorized_pickups.guardian_challenge_attempts",
+        "n|col|public.authorized_pickups.guardian_challenge_attempts",
+        "e|col|public.authorized_pickups.guardian_challenge_attempts"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "authorized_pickups",
+        "guardian_challenge_max_attempts"
+      ],
+      "writes": [
+        "s|col|public.authorized_pickups.guardian_challenge_max_attempts",
+        "n|col|public.authorized_pickups.guardian_challenge_max_attempts",
+        "e|col|public.authorized_pickups.guardian_challenge_max_attempts"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "authorized_pickups",
+        "guardian_challenge_locked_at"
+      ],
+      "writes": [
+        "s|col|public.authorized_pickups.guardian_challenge_locked_at",
+        "n|col|public.authorized_pickups.guardian_challenge_locked_at",
+        "e|col|public.authorized_pickups.guardian_challenge_locked_at"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "authorized_pickups",
+        "guardian_challenge_last_sent_at"
+      ],
+      "writes": [
+        "s|col|public.authorized_pickups.guardian_challenge_last_sent_at",
+        "n|col|public.authorized_pickups.guardian_challenge_last_sent_at",
+        "e|col|public.authorized_pickups.guardian_challenge_last_sent_at"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "authorized_pickups",
+        "guardian_otp_delivery_status"
+      ],
+      "writes": [
+        "s|col|public.authorized_pickups.guardian_otp_delivery_status",
+        "n|col|public.authorized_pickups.guardian_otp_delivery_status",
+        "e|col|public.authorized_pickups.guardian_otp_delivery_status"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "authorized_pickups",
+        "guardian_otp_delivery_error"
+      ],
+      "writes": [
+        "s|col|public.authorized_pickups.guardian_otp_delivery_error",
+        "n|col|public.authorized_pickups.guardian_otp_delivery_error",
+        "e|col|public.authorized_pickups.guardian_otp_delivery_error"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_operation_idempotency",
+        "provider_id"
+      ],
+      "writes": [
+        "s|col|public.booking_operation_idempotency.provider_id",
+        "n|col|public.booking_operation_idempotency.provider_id",
+        "e|col|public.booking_operation_idempotency.provider_id"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "booking_operation_idempotency",
+        "center_id"
+      ],
+      "writes": [
+        "s|col|public.booking_operation_idempotency.center_id",
+        "n|col|public.booking_operation_idempotency.center_id",
+        "e|col|public.booking_operation_idempotency.center_id"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "attendance_events",
+        "attendance_events_emerg_req_unique_idx"
+      ],
+      "writes": [
+        "s|idx|public.attendance_events_emerg_req_unique_idx",
+        "n|idx|public.attendance_events_emerg_req_unique_idx",
+        "e|idx|public.attendance_events_emerg_req_unique_idx",
+        "n|rel|public.attendance_events_emerg_req_unique_idx"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|col|public.attendance_events.emergency_approval_request_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "booking_operation_idempotency",
+        "booking_op_idemp_provider_center_idx"
+      ],
+      "writes": [
+        "s|idx|public.booking_op_idemp_provider_center_idx",
+        "n|idx|public.booking_op_idemp_provider_center_idx",
+        "e|idx|public.booking_op_idemp_provider_center_idx",
+        "n|rel|public.booking_op_idemp_provider_center_idx"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public",
+        "n|col|public.booking_operation_idempotency.provider_id",
+        "n|col|public.booking_operation_idempotency.center_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "emergency_pickup_approval_requests",
+        "emerg_pickup_req_booking_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.emerg_pickup_req_booking_status_idx",
+        "n|idx|public.emerg_pickup_req_booking_status_idx",
+        "e|idx|public.emerg_pickup_req_booking_status_idx",
+        "n|rel|public.emerg_pickup_req_booking_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.booking_id",
+        "n|col|public.emergency_pickup_approval_requests.status"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "emergency_pickup_approval_requests",
+        "emerg_pickup_req_center_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.emerg_pickup_req_center_status_idx",
+        "n|idx|public.emerg_pickup_req_center_status_idx",
+        "e|idx|public.emerg_pickup_req_center_status_idx",
+        "n|rel|public.emerg_pickup_req_center_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.center_id",
+        "n|col|public.emergency_pickup_approval_requests.status",
+        "n|col|public.emergency_pickup_approval_requests.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "emergency_pickup_approval_requests",
+        "emerg_pickup_req_child_idx"
+      ],
+      "writes": [
+        "s|idx|public.emerg_pickup_req_child_idx",
+        "n|idx|public.emerg_pickup_req_child_idx",
+        "e|idx|public.emerg_pickup_req_child_idx",
+        "n|rel|public.emerg_pickup_req_child_idx"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.child_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "guardian_verification_outbox",
+        "guardian_verif_outbox_pickup_ver_idx"
+      ],
+      "writes": [
+        "s|idx|public.guardian_verif_outbox_pickup_ver_idx",
+        "n|idx|public.guardian_verif_outbox_pickup_ver_idx",
+        "e|idx|public.guardian_verif_outbox_pickup_ver_idx",
+        "n|rel|public.guardian_verif_outbox_pickup_ver_idx"
+      ],
+      "reads": [
+        "n|tbl|public.guardian_verification_outbox",
+        "n|sch|public",
+        "n|col|public.guardian_verification_outbox.pickup_id",
+        "n|col|public.guardian_verification_outbox.challenge_version"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "guardian_verification_outbox",
+        "guardian_verif_outbox_status_idx"
+      ],
+      "writes": [
+        "s|idx|public.guardian_verif_outbox_status_idx",
+        "n|idx|public.guardian_verif_outbox_status_idx",
+        "e|idx|public.guardian_verif_outbox_status_idx",
+        "n|rel|public.guardian_verif_outbox_status_idx"
+      ],
+      "reads": [
+        "n|tbl|public.guardian_verification_outbox",
+        "n|sch|public",
+        "n|col|public.guardian_verification_outbox.delivery_status",
+        "n|col|public.guardian_verification_outbox.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "guardian_verification_outbox",
+        "guardian_verif_outbox_guardian_idx"
+      ],
+      "writes": [
+        "s|idx|public.guardian_verif_outbox_guardian_idx",
+        "n|idx|public.guardian_verif_outbox_guardian_idx",
+        "e|idx|public.guardian_verif_outbox_guardian_idx",
+        "n|rel|public.guardian_verif_outbox_guardian_idx"
+      ],
+      "reads": [
+        "n|tbl|public.guardian_verification_outbox",
+        "n|sch|public",
+        "n|col|public.guardian_verification_outbox.guardian_user_id",
+        "n|col|public.guardian_verification_outbox.created_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "attendance_events"
+      ],
+      "writes": [
+        "s|fk|public.attendance_events.attendance_events_rE6gVKJidSmP_fkey",
+        "n|fk|public.attendance_events.attendance_events_rE6gVKJidSmP_fkey",
+        "e|fk|public.attendance_events.attendance_events_rE6gVKJidSmP_fkey",
+        "n|con|public.attendance_events.attendance_events_rE6gVKJidSmP_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.attendance_events",
+        "n|sch|public",
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|col|public.attendance_events.emergency_approval_request_id",
+        "n|col|public.emergency_pickup_approval_requests.id",
+        "e|uniqueness|public.emergency_pickup_approval_requests.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_operation_idempotency"
+      ],
+      "writes": [
+        "s|fk|public.booking_operation_idempotency.booking_operation_idempotency_provider_id_providers_id_fkey",
+        "n|fk|public.booking_operation_idempotency.booking_operation_idempotency_provider_id_providers_id_fkey",
+        "e|fk|public.booking_operation_idempotency.booking_operation_idempotency_provider_id_providers_id_fkey",
+        "n|con|public.booking_operation_idempotency.booking_operation_idempotency_provider_id_providers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public",
+        "n|tbl|public.providers",
+        "n|sch|public",
+        "n|col|public.booking_operation_idempotency.provider_id",
+        "n|col|public.providers.id",
+        "e|uniqueness|public.providers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "booking_operation_idempotency"
+      ],
+      "writes": [
+        "s|fk|public.booking_operation_idempotency.booking_operation_idempotency_center_id_centers_id_fkey",
+        "n|fk|public.booking_operation_idempotency.booking_operation_idempotency_center_id_centers_id_fkey",
+        "e|fk|public.booking_operation_idempotency.booking_operation_idempotency_center_id_centers_id_fkey",
+        "n|con|public.booking_operation_idempotency.booking_operation_idempotency_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.booking_operation_idempotency",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.booking_operation_idempotency.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "emergency_pickup_approval_requests"
+      ],
+      "writes": [
+        "s|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_booking_id_bookings_id_fkey",
+        "n|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_booking_id_bookings_id_fkey",
+        "e|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_booking_id_bookings_id_fkey",
+        "n|con|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_booking_id_bookings_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|tbl|public.bookings",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.booking_id",
+        "n|col|public.bookings.id",
+        "e|uniqueness|public.bookings.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "emergency_pickup_approval_requests"
+      ],
+      "writes": [
+        "s|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_child_id_children_id_fkey",
+        "n|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_child_id_children_id_fkey",
+        "e|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_child_id_children_id_fkey",
+        "n|con|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_child_id_children_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|tbl|public.children",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.child_id",
+        "n|col|public.children.id",
+        "e|uniqueness|public.children.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "emergency_pickup_approval_requests"
+      ],
+      "writes": [
+        "s|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_center_id_centers_id_fkey",
+        "n|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_center_id_centers_id_fkey",
+        "e|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_center_id_centers_id_fkey",
+        "n|con|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_center_id_centers_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|tbl|public.centers",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.center_id",
+        "n|col|public.centers.id",
+        "e|uniqueness|public.centers.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "emergency_pickup_approval_requests"
+      ],
+      "writes": [
+        "s|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_YiafurqJOAay_fkey",
+        "n|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_YiafurqJOAay_fkey",
+        "e|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_YiafurqJOAay_fkey",
+        "n|con|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_YiafurqJOAay_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.requesting_admin_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "emergency_pickup_approval_requests"
+      ],
+      "writes": [
+        "s|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_T1A2hI7ZtvBF_fkey",
+        "n|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_T1A2hI7ZtvBF_fkey",
+        "e|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_T1A2hI7ZtvBF_fkey",
+        "n|con|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_T1A2hI7ZtvBF_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.second_admin_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "emergency_pickup_approval_requests"
+      ],
+      "writes": [
+        "s|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_v81vsdY9PRlB_fkey",
+        "n|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_v81vsdY9PRlB_fkey",
+        "e|fk|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_v81vsdY9PRlB_fkey",
+        "n|con|public.emergency_pickup_approval_requests.emergency_pickup_approval_requests_v81vsdY9PRlB_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.emergency_pickup_approval_requests",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.emergency_pickup_approval_requests.consumed_by_admin_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "guardian_verification_outbox"
+      ],
+      "writes": [
+        "s|fk|public.guardian_verification_outbox.guardian_verification_outbox_oGfIiMUDEvAe_fkey",
+        "n|fk|public.guardian_verification_outbox.guardian_verification_outbox_oGfIiMUDEvAe_fkey",
+        "e|fk|public.guardian_verification_outbox.guardian_verification_outbox_oGfIiMUDEvAe_fkey",
+        "n|con|public.guardian_verification_outbox.guardian_verification_outbox_oGfIiMUDEvAe_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.guardian_verification_outbox",
+        "n|sch|public",
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|col|public.guardian_verification_outbox.pickup_id",
+        "n|col|public.authorized_pickups.id",
+        "e|uniqueness|public.authorized_pickups.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "guardian_verification_outbox"
+      ],
+      "writes": [
+        "s|fk|public.guardian_verification_outbox.guardian_verification_outbox_child_id_children_id_fkey",
+        "n|fk|public.guardian_verification_outbox.guardian_verification_outbox_child_id_children_id_fkey",
+        "e|fk|public.guardian_verification_outbox.guardian_verification_outbox_child_id_children_id_fkey",
+        "n|con|public.guardian_verification_outbox.guardian_verification_outbox_child_id_children_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.guardian_verification_outbox",
+        "n|sch|public",
+        "n|tbl|public.children",
+        "n|sch|public",
+        "n|col|public.guardian_verification_outbox.child_id",
+        "n|col|public.children.id",
+        "e|uniqueness|public.children.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "guardian_verification_outbox"
+      ],
+      "writes": [
+        "s|fk|public.guardian_verification_outbox.guardian_verification_outbox_guardian_user_id_users_id_fkey",
+        "n|fk|public.guardian_verification_outbox.guardian_verification_outbox_guardian_user_id_users_id_fkey",
+        "e|fk|public.guardian_verification_outbox.guardian_verification_outbox_guardian_user_id_users_id_fkey",
+        "n|con|public.guardian_verification_outbox.guardian_verification_outbox_guardian_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.guardian_verification_outbox",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.guardian_verification_outbox.guardian_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "guardian_verification_outbox"
+      ],
+      "writes": [
+        "s|fk|public.guardian_verification_outbox.guardian_verification_outbox_requested_by_user_id_users_id_fkey",
+        "n|fk|public.guardian_verification_outbox.guardian_verification_outbox_requested_by_user_id_users_id_fkey",
+        "e|fk|public.guardian_verification_outbox.guardian_verification_outbox_requested_by_user_id_users_id_fkey",
+        "n|con|public.guardian_verification_outbox.guardian_verification_outbox_requested_by_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.guardian_verification_outbox",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.guardian_verification_outbox.requested_by_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|ck|public.authorized_pickups.authorized_pickups_otp_delivery_valid",
+        "n|ck|public.authorized_pickups.authorized_pickups_otp_delivery_valid",
+        "e|ck|public.authorized_pickups.authorized_pickups_otp_delivery_valid",
+        "n|con|public.authorized_pickups.authorized_pickups_otp_delivery_valid"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.guardian_otp_delivery_status"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "authorized_pickups"
+      ],
+      "writes": [
+        "s|ck|public.authorized_pickups.authorized_pickups_challenge_counters_valid",
+        "n|ck|public.authorized_pickups.authorized_pickups_challenge_counters_valid",
+        "e|ck|public.authorized_pickups.authorized_pickups_challenge_counters_valid",
+        "n|con|public.authorized_pickups.authorized_pickups_challenge_counters_valid"
+      ],
+      "reads": [
+        "n|tbl|public.authorized_pickups",
+        "n|sch|public",
+        "n|col|public.authorized_pickups.challenge_version",
+        "n|col|public.authorized_pickups.guardian_challenge_attempts",
+        "n|col|public.authorized_pickups.guardian_challenge_max_attempts"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "emergency_pickup_approval_requests",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "guardian_verification_outbox",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "emergency_approval_request_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "challenge_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_challenge_attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_challenge_max_attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "5",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_challenge_locked_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_challenge_last_sent_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_otp_delivery_status",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'NONE'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "guardian_otp_delivery_error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "provider_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "booking_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "child_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "center_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "requesting_admin_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "pickup_person_name",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "pickup_person_relationship",
+        "type": "varchar(100)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "verification_method",
+        "type": "varchar(80)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'GOVERNMENT_ID'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "identity_document_verified",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "identity_verification_notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "request_fingerprint",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "status",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'PENDING_SECOND_APPROVAL'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "second_admin_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "review_decision",
+        "type": "varchar(30)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "review_notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "second_admin_step_up_verified",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "reviewed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "consumed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "consumed_by_admin_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "pickup_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "child_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "recipient_email",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "challenge_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "delivery_status",
+        "type": "varchar(40)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'PENDING'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "last_attempt_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "sent_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "last_error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "requested_by_user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_emerg_req_unique_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "emergency_approval_request_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_op_idemp_provider_center_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "provider_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emerg_pickup_req_booking_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "booking_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emerg_pickup_req_center_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "center_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emerg_pickup_req_child_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "child_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verif_outbox_pickup_ver_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "pickup_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "challenge_version",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verif_outbox_status_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "delivery_status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verif_outbox_guardian_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "guardian_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "attendance_events",
+        "name": "attendance_events_rE6gVKJidSmP_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "emergency_approval_request_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "emergency_pickup_approval_requests",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_operation_idempotency_provider_id_providers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "provider_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "providers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "booking_operation_idempotency",
+        "name": "booking_operation_idempotency_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emergency_pickup_approval_requests_booking_id_bookings_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "booking_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "bookings",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emergency_pickup_approval_requests_child_id_children_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "child_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "children",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emergency_pickup_approval_requests_center_id_centers_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "center_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "centers",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emergency_pickup_approval_requests_YiafurqJOAay_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "requesting_admin_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emergency_pickup_approval_requests_T1A2hI7ZtvBF_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "second_admin_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "RESTRICT",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emergency_pickup_approval_requests_v81vsdY9PRlB_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "consumed_by_admin_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verification_outbox_oGfIiMUDEvAe_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "pickup_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "authorized_pickups",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verification_outbox_child_id_children_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "child_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "children",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verification_outbox_guardian_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "guardian_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verification_outbox_requested_by_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "requested_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emergency_pickup_approval_requests_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verification_outbox_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_otp_delivery_valid",
+        "value": "\"guardian_otp_delivery_status\" IN ('NONE', 'PENDING', 'SENT', 'FAILED', 'RETRY_SCHEDULED', 'BLOCKED_UNVERIFIED_EMAIL')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "authorized_pickups",
+        "name": "authorized_pickups_challenge_counters_valid",
+        "value": "\"challenge_version\" >= 1 AND \"guardian_challenge_attempts\" >= 0 AND \"guardian_challenge_max_attempts\" >= 1",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emerg_pickup_req_status_valid",
+        "value": "\"status\" IN ('PENDING_SECOND_APPROVAL', 'APPROVED', 'REJECTED', 'EXPIRED', 'CONSUMED', 'CANCELLED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emerg_pickup_req_decision_valid",
+        "value": "\"review_decision\" IS NULL OR \"review_decision\" IN ('APPROVED', 'REJECTED')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emerg_pickup_req_distinct_admins",
+        "value": "\"second_admin_id\" IS NULL OR \"second_admin_id\" <> \"requesting_admin_id\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "emergency_pickup_approval_requests",
+        "name": "emerg_pickup_req_valid_window",
+        "value": "\"expires_at\" > \"created_at\"",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verif_outbox_status_valid",
+        "value": "\"delivery_status\" IN ('PENDING', 'SENT', 'FAILED', 'SUPERSEDED', 'BLOCKED_UNVERIFIED_EMAIL')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "guardian_verification_outbox",
+        "name": "guardian_verif_outbox_version_pos",
+        "value": "\"challenge_version\" >= 1 AND \"attempts\" >= 0",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

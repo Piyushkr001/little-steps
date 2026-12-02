@@ -1,7 +1,11 @@
 import crypto from "node:crypto";
 import { and, eq, lt, sql } from "drizzle-orm";
 import { db, type DbClientOrTx } from "../../config/db";
-import { bookingOperationIdempotency } from "../../config/schema";
+import {
+  bookingOperationIdempotency,
+  providers,
+  users,
+} from "../../config/schema";
 import { AdminAuthError } from "./admin-auth.service";
 
 export type BookingIdempotentOperation =
@@ -15,6 +19,41 @@ export type BookingIdempotentOperation =
   | "ATTENDANCE_CORRECTION";
 
 export type BookingActorScope = "ADMIN" | "PARENT" | "PROVIDER";
+
+/**
+ * Resolves the authenticated `users.id` actor separately from any provider
+ * organization context (`providers.id`). Prevents passing a `providers.id` UUID
+ * into `booking_operation_idempotency.actor_id` (which references `users.id`).
+ */
+export function resolveAuthenticatedActorIdentity(params: {
+  authenticatedUserId: string;
+  actingParentId?: string | null;
+  actingProviderId?: string | null;
+}): {
+  actorUserId: string;
+  actorScope: BookingActorScope;
+  providerId: string | null;
+} {
+  if (params.actingParentId) {
+    return {
+      actorUserId: params.actingParentId,
+      actorScope: "PARENT",
+      providerId: null,
+    };
+  }
+  if (params.actingProviderId) {
+    return {
+      actorUserId: params.authenticatedUserId,
+      actorScope: "PROVIDER",
+      providerId: params.actingProviderId,
+    };
+  }
+  return {
+    actorUserId: params.authenticatedUserId,
+    actorScope: "ADMIN",
+    providerId: null,
+  };
+}
 
 const DEFAULT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60_000;
 
@@ -53,6 +92,8 @@ function canonicalizeValue(value: unknown): unknown {
 export function computeBookingOperationFingerprint(params: {
   actorId: string;
   actorScope?: BookingActorScope;
+  providerId?: string | null;
+  centerId?: string | null;
   operation: BookingIdempotentOperation;
   targetResourceId: string | null;
   payload: Record<string, unknown>;
@@ -60,6 +101,8 @@ export function computeBookingOperationFingerprint(params: {
   const canonicalPayload = canonicalizeValue({
     actorId: params.actorId,
     actorScope: params.actorScope ?? "ADMIN",
+    providerId: params.providerId ?? null,
+    centerId: params.centerId ?? null,
     operation: params.operation,
     targetResourceId: params.targetResourceId ?? null,
     payload: params.payload,
@@ -141,6 +184,8 @@ export async function checkScopedIdempotencyInsideTx(
   params: {
     actorId: string;
     actorScope?: BookingActorScope;
+    providerId?: string | null;
+    centerId?: string | null;
     operation: BookingIdempotentOperation;
     targetResourceId: string | null;
     idempotencyKey?: string | null;
@@ -162,10 +207,35 @@ export async function checkScopedIdempotencyInsideTx(
     };
   }
 
+  // Prevent a `providers.id` organization UUID from ever being passed as `actorId`
+  // (`booking_operation_idempotency.actor_id` references `users.id`).
+  const [actorUserRows, mistakenProviderRows] = await Promise.all([
+    tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, params.actorId))
+      .limit(1),
+    tx
+      .select({ id: providers.id })
+      .from(providers)
+      .where(eq(providers.id, params.actorId))
+      .limit(1),
+  ]);
+
+  if (actorUserRows.length === 0 && mistakenProviderRows.length > 0) {
+    throw new AdminAuthError(
+      "INVALID_IDEMPOTENCY_ACTOR",
+      "Idempotency actorId must be an authenticated users.id, never a provider organization ID.",
+      400
+    );
+  }
+
   const now = params.now ?? new Date();
   const fingerprint = computeBookingOperationFingerprint({
     actorId: params.actorId,
     actorScope: params.actorScope ?? "ADMIN",
+    providerId: params.providerId ?? null,
+    centerId: params.centerId ?? null,
     operation: params.operation,
     targetResourceId: params.targetResourceId,
     payload: params.payload,
@@ -256,6 +326,8 @@ export async function recordScopedIdempotencyCompletionInsideTx(
   params: {
     actorId: string;
     actorScope?: BookingActorScope;
+    providerId?: string | null;
+    centerId?: string | null;
     operation: BookingIdempotentOperation;
     targetResourceId: string | null;
     key: string | null;
@@ -277,6 +349,8 @@ export async function recordScopedIdempotencyCompletionInsideTx(
   await tx.insert(bookingOperationIdempotency).values({
     actorId: params.actorId,
     actorScope: params.actorScope ?? "ADMIN",
+    providerId: params.providerId ?? null,
+    centerId: params.centerId ?? null,
     operation: params.operation,
     targetResourceId: params.targetResourceId ?? null,
     idempotencyKey: params.key,

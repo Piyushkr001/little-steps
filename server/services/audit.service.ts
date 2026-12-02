@@ -43,6 +43,13 @@ const SENSITIVE_AUDIT_KEYS = new Set([
   "guardianpin",
   "guardianchallengehash",
   "guardianverificationcode",
+  "guardianconfirmationtoken",
+  "confirmationtoken",
+  "verificationtoken",
+  "maintenancesecret",
+  "cronmaintenancesecret",
+  "cronsecret",
+  "stepupotp",
 ]);
 
 /**

@@ -21,6 +21,7 @@ export type AdminPermission =
   | "attendance:read"
   | "attendance:manage"
   | "attendance:override_pickup"
+  | "attendance:approve_emergency_pickup"
   | "incidents:read"
   | "incidents:manage"
   | "reports:read"
@@ -76,6 +77,22 @@ export type PickupAuthorizationStatus =
   | "ACTIVE"
   | "REVOKED"
   | "EXPIRED";
+
+export type GuardianOtpDeliveryStatus =
+  | "NONE"
+  | "PENDING"
+  | "SENT"
+  | "FAILED"
+  | "RETRY_SCHEDULED"
+  | "BLOCKED_UNVERIFIED_EMAIL";
+
+export type EmergencyPickupRequestStatus =
+  | "PENDING_SECOND_APPROVAL"
+  | "APPROVED"
+  | "REJECTED"
+  | "EXPIRED"
+  | "CONSUMED"
+  | "CANCELLED";
 
 export type NotificationOutboxStatus =
   | "PENDING"
