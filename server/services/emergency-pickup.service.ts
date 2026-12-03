@@ -16,7 +16,7 @@ import type {
   AuthenticatedAdmin,
   EmergencyPickupRequestStatus,
 } from "../../lib/admin/types";
-import { verifyOtpCode } from "../security/crypto";
+import { verifyOtpHash } from "../security/crypto";
 import {
   hasAdminPermission,
   resolveEffectiveAdminPermissions,
@@ -683,7 +683,7 @@ export async function reviewEmergencyPickupRequest(params: {
 
       if (
         !activeChallenge ||
-        !verifyOtpCode(
+        !verifyOtpHash(
           params.secondAdmin.email,
           params.stepUpOtp.trim(),
           activeChallenge.otpHash
@@ -835,7 +835,9 @@ export async function consumeApprovedEmergencyPickupInsideTx(
     );
   }
 
-  const now = params.checkoutTimestamp;
+  // Always validate emergency approval expiration against authoritative server wall-clock
+  // time so a caller cannot bypass expiration by supplying a backdated `actualTimestamp`.
+  const now = new Date();
 
   const [reqRow] = await lockRowForUpdate(
     tx
@@ -885,7 +887,7 @@ export async function consumeApprovedEmergencyPickupInsideTx(
     );
   }
 
-  if (reqRow.status === "EXPIRED" || reqRow.expiresAt.getTime() <= now.getTime()) {
+  if (reqRow.status === "EXPIRED") {
     throw new AdminAuthError(
       "EMERGENCY_PICKUP_APPROVAL_EXPIRED",
       "Emergency pickup approval has expired. Request a new two-person emergency approval.",
@@ -902,6 +904,14 @@ export async function consumeApprovedEmergencyPickupInsideTx(
     throw new AdminAuthError(
       "EMERGENCY_PICKUP_NOT_APPROVED",
       `Emergency pickup request is in status ${reqRow.status} and does not have an active second-administrator approval.`,
+      403
+    );
+  }
+
+  if (reqRow.expiresAt.getTime() <= now.getTime()) {
+    throw new AdminAuthError(
+      "EMERGENCY_PICKUP_APPROVAL_EXPIRED",
+      "Emergency pickup approval has expired. Request a new two-person emergency approval.",
       403
     );
   }

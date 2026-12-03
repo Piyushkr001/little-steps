@@ -1,6 +1,9 @@
 import nodemailer from "nodemailer";
 import { sanitizeErrorForServerLog } from "../config/runtime-config";
-import { resolveSmtpTransportConfig } from "./nodemailer";
+import {
+  AdminMailDeliveryError,
+  resolveSmtpTransportConfig,
+} from "./nodemailer";
 
 export class GuardianMailDeliveryError extends Error {
   public readonly statusCode: number;
@@ -197,8 +200,17 @@ export async function sendGuardianPickupVerificationEmail(
     }
   }
 
-  const smtpConfig = resolveSmtpTransportConfig();
-  if (!smtpConfig) {
+  let smtpConfig: ReturnType<typeof resolveSmtpTransportConfig>;
+  try {
+    smtpConfig = resolveSmtpTransportConfig();
+  } catch (err) {
+    if (err instanceof AdminMailDeliveryError) {
+      throw new GuardianMailDeliveryError(
+        "GUARDIAN_EMAIL_UNCONFIGURED",
+        "Guardian verification email service is not configured.",
+        503
+      );
+    }
     throw new GuardianMailDeliveryError(
       "GUARDIAN_EMAIL_UNCONFIGURED",
       "Guardian verification email service is not configured.",
@@ -206,11 +218,18 @@ export async function sendGuardianPickupVerificationEmail(
     );
   }
 
+  const fromAddress =
+    process.env.SMTP_FROM?.trim() ||
+    `Little Steps Safeguarding <${smtpConfig.user}>`;
+
   const transporter = nodemailer.createTransport({
     host: smtpConfig.host,
     port: smtpConfig.port,
     secure: smtpConfig.secure,
-    auth: smtpConfig.auth,
+    auth: {
+      user: smtpConfig.user,
+      pass: smtpConfig.pass,
+    },
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 15_000,
@@ -218,7 +237,7 @@ export async function sendGuardianPickupVerificationEmail(
 
   try {
     await transporter.sendMail({
-      from: smtpConfig.from,
+      from: fromAddress,
       to: input.recipientEmail,
       subject: rendered.subject,
       text: rendered.text,

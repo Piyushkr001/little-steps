@@ -35,6 +35,7 @@ jobs:
       TEST_DATABASE_URL: "postgresql://littlesteps_test:littlesteps_test_password@127.0.0.1:5432/littlesteps_test"
       ADMIN_OTP_HMAC_SECRET: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
       ADMIN_SESSION_SECRET: "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f"
+      CRON_MAINTENANCE_SECRET: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       NEXT_PUBLIC_APP_URL: "http://localhost:3000"
 
     steps:
@@ -99,6 +100,21 @@ jobs:
       - name: Run Phase 3.1 Historical Booking Reconciliation & Retention Suite
         run: ./node_modules/.bin/jiti tests/booking-reconciliation.test.ts
 
+      - name: Run Phase 3.2 Guardian OTP Delivery & Security Suite
+        run: ./node_modules/.bin/jiti tests/guardian-otp-security.test.ts
+
+      - name: Run Phase 3.2 Independent Two-Person Emergency Pickup Suite
+        run: ./node_modules/.bin/jiti tests/emergency-pickup-approval.test.ts
+
+      - name: Run Phase 3.2 Child Age-Band Consistency Suite
+        run: ./node_modules/.bin/jiti tests/age-band-consistency.test.ts
+
+      - name: Run Phase 3.2 Caregiver Assignment & Staffing Consistency Suite
+        run: ./node_modules/.bin/jiti tests/staffing-consistency.test.ts
+
+      - name: Run Phase 3.2 Booking Reliability, Actor Identity & Maintenance Suite
+        run: ./node_modules/.bin/jiti tests/booking-reliability-maintenance.test.ts
+
       - name: Apply Drizzle migrations to isolated CI PostgreSQL database
         run: ./node_modules/.bin/drizzle-kit migrate
 
@@ -107,7 +123,7 @@ jobs:
           NODE_ENV: "test"
         run: ./node_modules/.bin/jiti tests/postgres-transaction.test.ts
 
-      - name: Run Required Live PostgreSQL Booking Concurrency Suite (Phase 3 & 3.1)
+      - name: Run Required Live PostgreSQL Booking Concurrency Suite (Phase 3, 3.1 & 3.2)
         env:
           NODE_ENV: "test"
         run: ./node_modules/.bin/jiti tests/capacity-concurrency.test.ts

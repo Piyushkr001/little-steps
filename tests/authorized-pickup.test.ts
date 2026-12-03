@@ -21,6 +21,10 @@ import {
 } from "../server/services/attendance.service";
 import { createBooking } from "../server/services/booking.service";
 import {
+  createEmergencyPickupRequest,
+  reviewEmergencyPickupRequest,
+} from "../server/services/emergency-pickup.service";
+import {
   confirmPickupAuthorizationByGuardian,
   createChildPickupAuthorization,
   revokePickupAuthorization,
@@ -43,11 +47,13 @@ async function runAuthorizedPickupSuite() {
   let capturedChallenges: Array<{
     pickupId: string;
     verificationCode: string;
+    confirmationToken: string;
   }> = [];
   setPickupChallengeInterceptorForTests((payload) => {
     capturedChallenges.push({
       pickupId: payload.pickupId,
       verificationCode: payload.verificationCode,
+      confirmationToken: payload.confirmationToken,
     });
   });
 
@@ -375,13 +381,27 @@ async function runAuthorizedPickupSuite() {
       (err: unknown) => (err as { statusCode?: number }).statusCode === 403
     );
 
-    // Wrong guardian OTP rejected 403
+    // Admin alone submitting OTP without guardian signed link/session MUST fail 403!
     await assert.rejects(
       () =>
         confirmPickupAuthorizationByGuardian({
           pickupId: pendingDelegate.pickup.id,
-          guardianVerificationCode: "000000",
+          guardianVerificationCode: capturedChallenges[0]!.verificationCode,
           admin: superAdmin,
+        }),
+      (err: unknown) =>
+        (err as { code?: string; statusCode?: number }).code ===
+          "UNAUTHORIZED_GUARDIAN_CONFIRMATION" &&
+        (err as { statusCode?: number }).statusCode === 403
+    );
+
+    // Wrong guardian OTP with valid guardian confirmation token rejected 403
+    await assert.rejects(
+      () =>
+        confirmPickupAuthorizationByGuardian({
+          pickupId: pendingDelegate.pickup.id,
+          guardianConfirmationToken: capturedChallenges[0]!.confirmationToken,
+          guardianVerificationCode: "000000",
         }),
       (err: unknown) =>
         (err as { code?: string; statusCode?: number }).code ===
@@ -389,11 +409,11 @@ async function runAuthorizedPickupSuite() {
         (err as { statusCode?: number }).statusCode === 403
     );
 
-    // Correct guardian OTP transitions delegate to ACTIVE
+    // Correct guardian OTP + signed guardian confirmation token transitions delegate to ACTIVE
     const activeDelegate = await confirmPickupAuthorizationByGuardian({
       pickupId: pendingDelegate.pickup.id,
+      guardianConfirmationToken: capturedChallenges[0]!.confirmationToken,
       guardianVerificationCode: capturedChallenges[0]!.verificationCode,
-      admin: superAdmin,
     });
     assert.equal(activeDelegate.authorizationStatus, "ACTIVE");
 
@@ -541,52 +561,91 @@ async function runAuthorizedPickupSuite() {
     );
     console.log("    [PASS] Revoked, expired, wrong-centre, and wrong-child pickup attempts all blocked (403).");
 
-    console.log("P4. Testing Controlled Dual-Admin Emergency Pickup Override...");
-    // Standard admin without `attendance:override_pickup` MUST fail 403
+    console.log("P4. Testing Controlled Two-Person Emergency Pickup Approval & Checkout...");
+    // Merely supplying `secondApproverAdminId` without independent Stage B approval MUST fail 403!
     await assert.rejects(
       () =>
         checkOutChild({
           bookingId: b3.booking.id,
           centerId: centerA!.id,
           actualTimestamp: b3.end,
-          authorizedGuardianName: "Emergency Social Worker",
-          authorizedGuardianRelationship: "Child Protective Delegate",
+          authorizedGuardianName: "Meena Aunt",
+          authorizedGuardianRelationship: "Maternal Aunt",
           pickupVerificationMethod: "ADMIN_VERIFIED_OVERRIDE",
           pickupVerified: true,
           emergencyOverride: {
-            reason: "Parent hospitalized; verified hospital phone authorization and state ID",
+            reason: "Parent hospitalized in transit; verbal verification + physical passport check",
             secondApproverAdminId: secondApproverAdmin.id,
             identityDocumentVerified: true,
-            identityVerificationNotes: "Verified Texas Driver License #***8821",
+            identityVerificationNotes: "US Passport ending 4412 inspected",
           },
+          admin: superAdmin,
+        }),
+      (err: unknown) =>
+        (err as { code?: string; statusCode?: number }).code ===
+          "INDEPENDENT_SECOND_APPROVAL_REQUIRED" &&
+        (err as { statusCode?: number }).statusCode === 403
+    );
+
+    // Standard admin without `attendance:override_pickup` cannot initiate Stage A request
+    await assert.rejects(
+      () =>
+        createEmergencyPickupRequest({
+          bookingId: b3.booking.id,
+          centerId: centerA!.id,
+          pickupPersonName: "Emergency Social Worker",
+          pickupPersonRelationship: "Child Protective Delegate",
+          identityDocumentVerified: true,
+          identityVerificationNotes: "Verified Texas Driver License #***8821",
+          reason: "Parent hospitalized; verified hospital phone authorization and state ID",
+          now: b3.end,
           admin: standardAdminWithoutOverride,
         }),
       (err: unknown) => (err as { statusCode?: number }).statusCode === 403
     );
 
-    // Self-approval (`secondApproverAdminId === superAdmin.id`) MUST fail 403
+    // Stage A: First authorized admin creates pending emergency request
+    const emergReq = await createEmergencyPickupRequest({
+      bookingId: b3.booking.id,
+      centerId: centerA!.id,
+      pickupPersonName: "Meena Aunt",
+      pickupPersonRelationship: "Maternal Aunt",
+      identityDocumentVerified: true,
+      identityVerificationNotes: "US Passport ending 4412 inspected by frontline lead",
+      reason: "Parent hospitalized in transit; verbal verification + physical passport check",
+      now: b3.end,
+      admin: superAdmin,
+    });
+    assert.equal(emergReq.status, "PENDING_SECOND_APPROVAL");
+
+    // Self-approval by requester MUST fail 403
     await assert.rejects(
       () =>
-        checkOutChild({
-          bookingId: b3.booking.id,
-          centerId: centerA!.id,
-          actualTimestamp: b3.end,
-          authorizedGuardianName: "Emergency Relative",
-          authorizedGuardianRelationship: "Aunt",
-          pickupVerificationMethod: "ADMIN_VERIFIED_OVERRIDE",
-          pickupVerified: true,
-          emergencyOverride: {
-            reason: "Parent delayed in emergency room; verified identity document",
-            secondApproverAdminId: superAdmin.id, // Self-approval!
-            identityDocumentVerified: true,
-            identityVerificationNotes: "State ID verified in person",
-          },
-          admin: superAdmin,
+        reviewEmergencyPickupRequest({
+          requestId: emergReq.id,
+          decision: "APPROVED",
+          reviewNotes: "Attempting self-approval",
+          now: b3.end,
+          secondAdmin: superAdmin,
         }),
-      (err: unknown) => (err as { statusCode?: number }).statusCode === 403
+      (err: unknown) =>
+        (err as { code?: string; statusCode?: number }).code ===
+          "EMERGENCY_PICKUP_SELF_APPROVAL_FORBIDDEN" &&
+        (err as { statusCode?: number }).statusCode === 403
     );
 
-    // Valid dual-admin emergency override succeeds, audits, and notifies parent
+    // Stage B: Independent second administrator approves using their own authenticated session
+    const approvedReq = await reviewEmergencyPickupRequest({
+      requestId: emergReq.id,
+      decision: "APPROVED",
+      reviewNotes: "Independently verified guardian emergency call and passport inspection",
+      now: b3.end,
+      secondAdmin: secondApproverAdmin,
+    });
+    assert.equal(approvedReq.status, "APPROVED");
+    assert.equal(approvedReq.secondAdminId, secondApproverAdmin.id);
+
+    // Stage C: Controlled checkout atomically consumes approved emergencyRequestId
     const emergencyOut = await checkOutChild({
       bookingId: b3.booking.id,
       centerId: centerA!.id,
@@ -596,15 +655,13 @@ async function runAuthorizedPickupSuite() {
       pickupVerificationMethod: "ADMIN_VERIFIED_OVERRIDE",
       pickupVerified: true,
       emergencyOverride: {
-        reason: "Parent hospitalized in transit; verbal verification + physical passport check",
-        secondApproverAdminId: secondApproverAdmin.id,
+        emergencyRequestId: approvedReq.id,
         identityDocumentVerified: true,
-        identityVerificationNotes: "US Passport ending 4412 inspected by two admins",
       },
       admin: superAdmin,
     });
     assert.equal(emergencyOut.booking.status, "COMPLETED");
-    console.log("    [PASS] Dual-admin emergency override permission, anti-self-approval, ID check, and parent alert verified.");
+    console.log("    [PASS] Independent two-person emergency approval, anti-self-approval, and atomic checkout verified.");
 
     console.log("==================================================================");
     console.log("ALL PHASE 3.1 AUTHORIZED CHILD PICKUP TESTS PASSED!");

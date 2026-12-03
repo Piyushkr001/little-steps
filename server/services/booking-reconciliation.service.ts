@@ -1,5 +1,5 @@
 import { and, eq, gt, inArray, lt } from "drizzle-orm";
-import { db, type DbClientOrTx } from "../../config/db";
+import { db } from "../../config/db";
 import {
   attendanceEvents,
   bookingAllocations,

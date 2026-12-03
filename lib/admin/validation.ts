@@ -615,18 +615,27 @@ export const checkInChildSchema = z
 
 export const emergencyPickupOverrideSchema = z
   .object({
+    emergencyRequestId: z
+      .string()
+      .uuid("Valid approved emergencyRequestId is required")
+      .optional(),
     reason: z
       .string()
       .trim()
       .min(15, "Emergency override reason must be at least 15 characters")
-      .max(1000),
-    secondApproverAdminId: z.string().uuid("Valid secondApproverAdminId is required"),
-    identityDocumentVerified: z.boolean(),
+      .max(1000)
+      .optional(),
+    secondApproverAdminId: z
+      .string()
+      .uuid("Valid secondApproverAdminId is required")
+      .optional(),
+    identityDocumentVerified: z.boolean().optional(),
     identityVerificationNotes: z
       .string()
       .trim()
       .min(5, "Identity verification notes are required")
-      .max(1000),
+      .max(1000)
+      .optional(),
   })
   .strict();
 
@@ -738,6 +747,81 @@ export const confirmGuardianPickupSchema = z
       .string()
       .trim()
       .regex(/^\d{6}$/, "Guardian verification code must be 6 digits"),
+    guardianConfirmationToken: z
+      .string()
+      .trim()
+      .min(20, "Valid guardian confirmation token is required")
+      .max(2048)
+      .optional(),
+  })
+  .strict();
+
+export const resendGuardianPickupChallengeSchema = z.object({}).strict();
+
+export const guardianPublicConfirmSchema = z
+  .object({
+    token: z.string().trim().min(20, "Verification link token is required").max(2048),
+    otpCode: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, "Guardian verification code must be 6 digits"),
+  })
+  .strict();
+
+export const guardianPublicResendSchema = z
+  .object({
+    token: z.string().trim().min(20, "Verification link token is required").max(2048),
+  })
+  .strict();
+
+export const createEmergencyPickupRequestSchema = z
+  .object({
+    centerId: z.string().uuid().optional(),
+    childId: z.string().uuid().optional(),
+    pickupPersonName: z.string().trim().min(2).max(255),
+    pickupPersonRelationship: z.string().trim().min(2).max(100),
+    verificationMethod: z
+      .string()
+      .trim()
+      .min(2)
+      .max(80)
+      .optional()
+      .default("GOVERNMENT_ID"),
+    identityDocumentVerified: z.boolean(),
+    identityVerificationNotes: z
+      .string()
+      .trim()
+      .min(5, "Physical identity verification notes must be at least 5 characters")
+      .max(1000),
+    reason: z
+      .string()
+      .trim()
+      .min(15, "Emergency pickup reason must be at least 15 characters")
+      .max(1000),
+    expiresInMinutes: z.number().int().min(5).max(120).optional(),
+  })
+  .strict();
+
+export const reviewEmergencyPickupRequestSchema = z
+  .object({
+    decision: z.enum(["APPROVED", "REJECTED"]),
+    reviewNotes: z
+      .string()
+      .trim()
+      .min(5, "Review notes of at least 5 characters are required")
+      .max(1000),
+    stepUpOtp: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, "Step-up OTP must be 6 digits")
+      .optional(),
+  })
+  .strict();
+
+export const runMaintenanceCycleSchema = z
+  .object({
+    outboxBatchSize: z.number().int().min(1).max(100).optional(),
+    holdBatchSize: z.number().int().min(1).max(500).optional(),
   })
   .strict();
 

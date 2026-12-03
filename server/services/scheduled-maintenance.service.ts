@@ -385,7 +385,8 @@ export async function runScheduledMaintenanceCycle(params?: {
       )
       .returning({ id: emergencyPickupApprovalRequests.id });
 
-    const idempCleanup = await cleanupExpiredIdempotencyRecords(startedDate);
+    const expiredIdempotencyRecordsCleaned =
+      await cleanupExpiredIdempotencyRecords(startedDate);
 
     const finishedDate = new Date();
     const durationMs = Math.max(0, Date.now() - startedMs);
@@ -443,7 +444,7 @@ export async function runScheduledMaintenanceCycle(params?: {
         expiredHoldsCleaned: holdResult.expiredAllocationIds.length,
       },
       expiredEmergencyRequestsCleaned: expiredEmergRows.length,
-      expiredIdempotencyRecordsCleaned: idempCleanup.deletedCount,
+      expiredIdempotencyRecordsCleaned,
       telemetry,
     };
   } catch (err) {

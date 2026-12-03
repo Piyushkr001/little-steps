@@ -20,7 +20,13 @@
     "test:notifications": "jiti tests/notification-outbox.test.ts",
     "test:exceptions": "jiti tests/capacity-exceptions.test.ts",
     "test:reconciliation": "jiti tests/booking-reconciliation.test.ts",
-    "test:concurrency": "jiti tests/capacity-concurrency.test.ts"
+    "test:guardian-otp": "jiti tests/guardian-otp-security.test.ts",
+    "test:emergency-pickup": "jiti tests/emergency-pickup-approval.test.ts",
+    "test:age-bands": "jiti tests/age-band-consistency.test.ts",
+    "test:staffing": "jiti tests/staffing-consistency.test.ts",
+    "test:reliability": "jiti tests/booking-reliability-maintenance.test.ts",
+    "test:concurrency": "jiti tests/capacity-concurrency.test.ts",
+    "maintenance:run": "jiti scripts/run-maintenance.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

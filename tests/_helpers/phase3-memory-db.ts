@@ -23,7 +23,10 @@ import {
   centers,
   children,
   disputes,
+  emergencyPickupApprovalRequests,
+  guardianVerificationOutbox,
   notifications,
+  platformSettings,
   providers,
   userRoles,
   users,
@@ -207,21 +210,56 @@ export function createPhase3MemoryDb() {
     [bookingAllocations, []],
     [attendanceEvents, []],
     [authorizedPickups, []],
+    [guardianVerificationOutbox, []],
+    [emergencyPickupApprovalRequests, []],
     [bookingOperationIdempotency, []],
     [bookingNotificationOutbox, []],
     [disputes, []],
     [notifications, []],
     [adminAuditLogs, []],
+    [platformSettings, []],
   ]);
 
   let failNextInsertOn: object | null = null;
   let failNextUpdateOn: object | null = null;
-  let activeTxDepth = 0;
-  const activeLockedRowIds = new Map<object, Set<string>>();
+  let nextTxId = 1;
+  const rowLockOwners = new Map<object, Map<string, number>>();
+  const rowLockWaiters = new Map<object, Map<string, Array<() => void>>>();
 
-  const getLockedSet = (t: object): Set<string> => {
-    if (!activeLockedRowIds.has(t)) activeLockedRowIds.set(t, new Set());
-    return activeLockedRowIds.get(t)!;
+  const getOwnerMap = (t: object): Map<string, number> => {
+    if (!rowLockOwners.has(t)) rowLockOwners.set(t, new Map());
+    return rowLockOwners.get(t)!;
+  };
+
+  const getWaiterMap = (t: object): Map<string, Array<() => void>> => {
+    if (!rowLockWaiters.has(t)) rowLockWaiters.set(t, new Map());
+    return rowLockWaiters.get(t)!;
+  };
+
+  const waitForRowUnlock = (t: object, id: string): Promise<void> =>
+    new Promise((resolve) => {
+      const wm = getWaiterMap(t);
+      const list = wm.get(id) ?? [];
+      list.push(resolve);
+      wm.set(id, list);
+    });
+
+  const releaseTxLocks = (
+    txId: number,
+    heldLocks: Array<{ table: object; id: string }>
+  ) => {
+    for (const { table, id } of heldLocks) {
+      const om = getOwnerMap(table);
+      if (om.get(id) === txId) {
+        om.delete(id);
+        const wm = getWaiterMap(table);
+        const waiters = wm.get(id);
+        if (waiters && waiters.length > 0) {
+          wm.delete(id);
+          for (const wake of waiters) wake();
+        }
+      }
+    }
   };
 
   const getRows = (t: object): Row[] => {
@@ -238,7 +276,13 @@ export function createPhase3MemoryDb() {
     return evalClause(rawSql, row, colMap, params);
   };
 
-  const mockDb = {
+  interface TxContext {
+    txId: number;
+    undoLog: Array<() => void>;
+    heldLocks: Array<{ table: object; id: string }>;
+  }
+
+  const createClient = (txCtx: TxContext | null) => ({
     select(projection?: Record<string, { name?: string }>) {
       return {
         from(table: object) {
@@ -247,34 +291,47 @@ export function createPhase3MemoryDb() {
           const colMap = buildColMap(table);
 
           const exec = async (forOpts?: { skipLocked?: boolean; lock?: boolean }) => {
-            const lockedSet = getLockedSet(table);
-            let rows = getRows(table).filter((r) => {
-              if (
-                forOpts?.skipLocked &&
-                typeof r.id === "string" &&
-                lockedSet.has(r.id)
-              ) {
-                return false;
-              }
-              return matchRow(table, r, whereCond);
-            });
-            if (maxRows !== null) rows = rows.slice(0, maxRows);
-            if (forOpts?.lock && activeTxDepth > 0) {
-              for (const r of rows) {
-                if (typeof r.id === "string") {
-                  lockedSet.add(r.id);
+            const ownerMap = getOwnerMap(table);
+            while (true) {
+              let rows = getRows(table).filter((r) => {
+                if (forOpts?.skipLocked && typeof r.id === "string") {
+                  const owner = ownerMap.get(r.id);
+                  if (owner !== undefined && owner !== txCtx?.txId) {
+                    return false;
+                  }
+                }
+                return matchRow(table, r, whereCond);
+              });
+              if (maxRows !== null) rows = rows.slice(0, maxRows);
+
+              if (forOpts?.lock && txCtx) {
+                const blocked = rows.find((r) => {
+                  if (typeof r.id !== "string") return false;
+                  const owner = ownerMap.get(r.id);
+                  return owner !== undefined && owner !== txCtx.txId;
+                });
+                if (blocked && typeof blocked.id === "string") {
+                  await waitForRowUnlock(table, blocked.id);
+                  continue;
+                }
+                for (const r of rows) {
+                  if (typeof r.id === "string" && ownerMap.get(r.id) !== txCtx.txId) {
+                    ownerMap.set(r.id, txCtx.txId);
+                    txCtx.heldLocks.push({ table, id: r.id });
+                  }
                 }
               }
+
+              return rows.map((r) => {
+                if (!projection) return { ...r };
+                const out: Row = {};
+                for (const [alias, col] of Object.entries(projection)) {
+                  const jsKey = col?.name ? (colMap.get(col.name) ?? col.name) : alias;
+                  out[alias] = r[jsKey];
+                }
+                return out;
+              });
             }
-            return rows.map((r) => {
-              if (!projection) return { ...r };
-              const out: Row = {};
-              for (const [alias, col] of Object.entries(projection)) {
-                const jsKey = col?.name ? (colMap.get(col.name) ?? col.name) : alias;
-                out[alias] = r[jsKey];
-              }
-              return out;
-            });
           };
 
           const builder = {
@@ -405,22 +462,70 @@ export function createPhase3MemoryDb() {
               rec.pickupVerified ??= false;
               rec.authorizedPickupId ??= null;
               rec.overrideApprovedBy ??= null;
+              rec.emergencyApprovalRequestId ??= null;
               rec.overrideReason ??= null;
               rec.correctsEventId ??= null;
               rec.correctionMetadata ??= null;
               rec.idempotencyKey ??= null;
+              if (rec.emergencyApprovalRequestId) {
+                const dupEmerg = getRows(attendanceEvents).some(
+                  (r) =>
+                    r.emergencyApprovalRequestId ===
+                    rec.emergencyApprovalRequestId
+                );
+                if (dupEmerg) {
+                  const pgErr = Object.assign(
+                    new Error(
+                      "duplicate key value violates unique constraint attendance_events_emerg_req_unique_idx"
+                    ),
+                    { code: "23505" }
+                  );
+                  return {
+                    returning: () => Promise.reject(pgErr),
+                    then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
+                      Promise.reject(pgErr).then(undefined, fail),
+                  };
+                }
+              }
             } else if (table === authorizedPickups) {
               rec.centerId ??= null;
               rec.contactPhone ??= null;
               rec.pinHash ??= null;
               rec.guardianChallengeHash ??= null;
               rec.guardianChallengeExpiresAt ??= null;
+              rec.challengeVersion ??= 1;
+              rec.guardianChallengeAttempts ??= 0;
+              rec.guardianChallengeMaxAttempts ??= 5;
+              rec.guardianChallengeLockedAt ??= null;
+              rec.guardianChallengeLastSentAt ??= null;
+              rec.guardianOtpDeliveryStatus ??= "NONE";
+              rec.guardianOtpDeliveryError ??= null;
               rec.guardianConfirmedAt ??= null;
               rec.expiresAt ??= null;
               rec.revokedAt ??= null;
               rec.revokedBy ??= null;
               rec.revokedReason ??= null;
+            } else if (table === guardianVerificationOutbox) {
+              rec.deliveryStatus ??= "PENDING";
+              rec.attempts ??= 0;
+              rec.lastAttemptAt ??= null;
+              rec.sentAt ??= null;
+              rec.lastError ??= null;
+              rec.requestedByUserId ??= null;
+            } else if (table === emergencyPickupApprovalRequests) {
+              rec.verificationMethod ??= "GOVERNMENT_ID";
+              rec.identityDocumentVerified ??= false;
+              rec.status ??= "PENDING_SECOND_APPROVAL";
+              rec.secondAdminId ??= null;
+              rec.reviewDecision ??= null;
+              rec.reviewNotes ??= null;
+              rec.secondAdminStepUpVerified ??= false;
+              rec.reviewedAt ??= null;
+              rec.consumedAt ??= null;
+              rec.consumedByAdminId ??= null;
             } else if (table === bookingOperationIdempotency) {
+              rec.providerId ??= null;
+              rec.centerId ??= null;
               const dup = getRows(bookingOperationIdempotency).some(
                 (r) =>
                   r.actorId === rec.actorId &&
@@ -470,7 +575,14 @@ export function createPhase3MemoryDb() {
                 }
               }
             }
-            getRows(table).push(rec);
+            const targetRows = getRows(table);
+            targetRows.push(rec);
+            if (txCtx) {
+              txCtx.undoLog.push(() => {
+                const idx = targetRows.indexOf(rec);
+                if (idx !== -1) targetRows.splice(idx, 1);
+              });
+            }
             created.push({ ...rec });
           }
           return {
@@ -491,10 +603,46 @@ export function createPhase3MemoryDb() {
               throw new Error("Simulated Phase 3 DB update failure inside transaction");
             }
             const rows = getRows(table);
+            const colMap = buildColMap(table);
             const changed: Row[] = [];
             for (const row of rows) {
               if (matchRow(table, row, whereCond)) {
-                Object.assign(row, updates);
+                const resolvedUpdates: Row = {};
+                for (const [k, v] of Object.entries(updates)) {
+                  if (
+                    v &&
+                    typeof v === "object" &&
+                    "queryChunks" in v &&
+                    Array.isArray((v as { queryChunks?: unknown[] }).queryChunks)
+                  ) {
+                    const { sql: exprSql, params: exprParams } =
+                      pgDialect.sqlToQuery(
+                        v as Parameters<typeof pgDialect.sqlToQuery>[0]
+                      );
+                    const incM = exprSql.match(
+                      /"[^"]+"\."([^"]+)"\s*\+\s*(\d+|\$\d+)/i
+                    );
+                    if (incM) {
+                      const colJsKey = colMap.get(incM[1]!) ?? incM[1]!;
+                      const delta = incM[2]!.startsWith("$")
+                        ? Number(exprParams[Number(incM[2]!.slice(1)) - 1])
+                        : Number(incM[2]!);
+                      resolvedUpdates[k] = (Number(row[colJsKey]) || 0) + delta;
+                      continue;
+                    }
+                  }
+                  resolvedUpdates[k] = v;
+                }
+                if (txCtx) {
+                  const prev = structuredClone(row);
+                  txCtx.undoLog.push(() => {
+                    for (const key of Object.keys(row)) {
+                      delete row[key];
+                    }
+                    Object.assign(row, prev);
+                  });
+                }
+                Object.assign(row, resolvedUpdates);
                 changed.push({ ...row });
               }
             }
@@ -537,61 +685,49 @@ export function createPhase3MemoryDb() {
               }
             }
           }
-          tables.set(
-            table,
-            getRows(table).filter((r) => !matchRow(table, r, c))
-          );
+          const rows = getRows(table);
+          const kept = rows.filter((r) => !matchRow(table, r, c));
+          rows.length = 0;
+          rows.push(...kept);
+          if (txCtx && toDelete.length > 0) {
+            txCtx.undoLog.push(() => {
+              rows.push(...toDelete);
+            });
+          }
           return Promise.resolve();
         },
       };
     },
     async transaction<T>(fn: (tx: AppDatabase) => Promise<T>): Promise<T> {
-      const snap = new Map<object, Row[]>();
-      for (const [t, rows] of tables.entries()) {
-        snap.set(
-          t,
-          rows.map((r) => structuredClone(r))
-        );
-      }
-      const newlyLockedByTable = new Map<object, string[]>();
-      const prevLocks = new Map<object, Set<string>>();
-      for (const [t, s] of activeLockedRowIds.entries()) {
-        prevLocks.set(t, new Set(s));
-      }
-      activeTxDepth++;
+      const childTx: TxContext = {
+        txId: txCtx ? txCtx.txId : nextTxId++,
+        undoLog: [],
+        heldLocks: [],
+      };
       try {
-        const res = await fn(mockDb as unknown as AppDatabase);
+        const res = await fn(createClient(childTx) as unknown as AppDatabase);
+        if (txCtx) {
+          txCtx.undoLog.push(...childTx.undoLog);
+          txCtx.heldLocks.push(...childTx.heldLocks);
+        }
         return res;
       } catch (err) {
-        for (const [t, rows] of snap.entries()) {
-          tables.set(t, rows);
+        for (let i = childTx.undoLog.length - 1; i >= 0; i--) {
+          childTx.undoLog[i]!();
         }
         throw err;
       } finally {
-        activeTxDepth--;
-        // Release row locks acquired strictly within this transaction
-        for (const [t, currentSet] of activeLockedRowIds.entries()) {
-          const prior = prevLocks.get(t);
-          if (!prior) {
-            currentSet.clear();
-          } else {
-            for (const id of Array.from(currentSet)) {
-              if (!prior.has(id)) {
-                currentSet.delete(id);
-                newlyLockedByTable.set(t, [
-                  ...(newlyLockedByTable.get(t) ?? []),
-                  id,
-                ]);
-              }
-            }
-          }
+        if (!txCtx) {
+          releaseTxLocks(childTx.txId, childTx.heldLocks);
         }
       }
     },
     async execute() {
       return { rows: [] };
     },
-  };
+  });
+
+  const mockDb = createClient(null);
 
   return {
     db: mockDb as unknown as AppDatabase,

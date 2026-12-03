@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sanitizeErrorForServerLog } from "@/server/config/runtime-config";
-import { checkRateLimit, extractClientIp } from "@/server/middleware/rate-limit";
+import {
+  checkRateLimit,
+  extractTrustedClientIp,
+} from "@/server/middleware/rate-limit";
 import { AdminAuthError } from "@/server/services/admin-auth.service";
 import {
   runScheduledMaintenanceCycle,
@@ -16,9 +19,10 @@ import {
  * `x-maintenance-secret: <CRON_MAINTENANCE_SECRET>`. Never allows public unauthenticated access.
  */
 export async function POST(request: NextRequest) {
-  const ip = extractClientIp({
-    xForwardedFor: request.headers.get("x-forwarded-for") ?? undefined,
-    xRealIp: request.headers.get("x-real-ip") ?? undefined,
+  const ip = extractTrustedClientIp({
+    "cf-connecting-ip": request.headers.get("cf-connecting-ip") ?? undefined,
+    "x-real-ip": request.headers.get("x-real-ip") ?? undefined,
+    "x-forwarded-for": request.headers.get("x-forwarded-for") ?? undefined,
   });
 
   const rate = await checkRateLimit(`internal-maint:${ip}`, 12, 60_000);

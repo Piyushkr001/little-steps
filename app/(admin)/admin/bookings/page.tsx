@@ -55,11 +55,13 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import type { CareType } from "@/lib/admin/types";
+import type { AuthenticatedAdmin, CareType } from "@/lib/admin/types";
 import {
   type AdminBookingDetail,
   type AdminBookingListItem,
   type AdminCenterListItem,
+  type AdminEmergencyPickupRequest,
+  adminAuth,
   attendance as attendanceApi,
   availability as availabilityApi,
   bookings as bookingsApi,
@@ -71,6 +73,7 @@ import {
 import { extractApiErrorMessage } from "@/lib/api/axios-client";
 import { StatusPill } from "../_components/StatusBadges";
 import { BookingReliabilityOpsTab } from "./_components/BookingReliabilityOpsTab";
+import { EmergencyPickupApprovalSection } from "./_components/EmergencyPickupApprovalSection";
 import { PickupAuthorizationSection } from "./_components/PickupAuthorizationSection";
 
 function formatMoney(amount: string, currency?: string | null): string {
@@ -98,6 +101,9 @@ function mintClientIdempotencyKey(prefix: string): string {
 
 export default function AdminBookingsPage() {
   const [activeTab, setActiveTab] = useState("reservations");
+  const [currentAdmin, setCurrentAdmin] = useState<AuthenticatedAdmin | null>(
+    null
+  );
   const [items, setItems] = useState<AdminBookingListItem[]>([]);
   const [centerList, setCenterList] = useState<AdminCenterListItem[]>([]);
   const [search, setSearch] = useState("");
@@ -159,9 +165,9 @@ export default function AdminBookingsPage() {
   const [pickupVerified, setPickupVerified] = useState(false);
   const [selectedPickupId, setSelectedPickupId] = useState("");
   const [guardianPin, setGuardianPin] = useState("");
-  const [overrideSecondAdminId, setOverrideSecondAdminId] = useState("");
+  const [selectedEmergencyRequestId, setSelectedEmergencyRequestId] =
+    useState("");
   const [overrideIdDocVerified, setOverrideIdDocVerified] = useState(false);
-  const [overrideIdNotes, setOverrideIdNotes] = useState("");
 
   // Attendance correction fields
   const [correctionEventType, setCorrectionEventType] = useState<
@@ -191,7 +197,7 @@ export default function AdminBookingsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [bookingsData, centersData] = await Promise.all([
+      const [bookingsData, centersData, meData] = await Promise.all([
         bookingsApi.list({
           search: search || undefined,
           status: statusFilter || undefined,
@@ -199,7 +205,9 @@ export default function AdminBookingsPage() {
           centerId: selectedCenterId || undefined,
         }),
         centersApi.list(),
+        adminAuth.getMe().catch(() => null),
       ]);
+      if (meData) setCurrentAdmin(meData);
       setItems(bookingsData);
       setCenterList(centersData);
       if (!selectedCenterId && centersData.length > 0) {
@@ -266,9 +274,8 @@ export default function AdminBookingsPage() {
     setPickupVerified(false);
     setSelectedPickupId("");
     setGuardianPin("");
-    setOverrideSecondAdminId("");
+    setSelectedEmergencyRequestId("");
     setOverrideIdDocVerified(false);
-    setOverrideIdNotes("");
     try {
       const detail = await bookingsApi.getById(id);
       setSelectedBooking(detail);
@@ -366,10 +373,8 @@ export default function AdminBookingsPage() {
           emergencyOverride:
             pickupMethod === "ADMIN_VERIFIED_OVERRIDE"
               ? {
-                  reason: actionReason,
-                  secondApproverAdminId: overrideSecondAdminId.trim(),
+                  emergencyRequestId: selectedEmergencyRequestId.trim(),
                   identityDocumentVerified: overrideIdDocVerified,
-                  identityVerificationNotes: overrideIdNotes.trim(),
                 }
               : undefined,
           notes: actionReason || undefined,
@@ -1467,12 +1472,13 @@ export default function AdminBookingsPage() {
                 </div>
               )}
 
-              {/* Phase 3.1: Authorized Pickup Contacts */}
+              {/* Phase 3.2: Authorized Pickup Contacts & Guardian OTP Delivery */}
               {selectedBooking.childSummary?.id && (
                 <PickupAuthorizationSection
                   childId={selectedBooking.childSummary.id}
                   centerId={selectedBooking.center?.id}
                   parentName={selectedBooking.parent?.name}
+                  parentEmailVerified={selectedBooking.parent?.emailVerified}
                   items={selectedBooking.authorizedPickups ?? []}
                   onUpdated={async () => {
                     const refreshed = await bookingsApi.getById(
@@ -1482,6 +1488,38 @@ export default function AdminBookingsPage() {
                   }}
                 />
               )}
+
+              {/* Phase 3.2: Independent Two-Person Emergency Pickup Approvals */}
+              <EmergencyPickupApprovalSection
+                bookingId={selectedBooking.id}
+                bookingReference={selectedBooking.bookingReference}
+                bookingStatus={selectedBooking.status}
+                centerId={selectedBooking.center?.id}
+                childId={selectedBooking.childSummary?.id}
+                currentAdmin={currentAdmin}
+                requests={selectedBooking.emergencyPickupRequests ?? []}
+                onUpdated={async () => {
+                  const refreshed = await bookingsApi.getById(
+                    selectedBooking.id
+                  );
+                  setSelectedBooking(refreshed);
+                }}
+                onSelectApprovedForCheckout={(
+                  req: AdminEmergencyPickupRequest
+                ) => {
+                  setActionPanel("checkout");
+                  setActionIdempotencyKey(
+                    mintClientIdempotencyKey(`checkout-${selectedBooking.id}`)
+                  );
+                  setActionError(null);
+                  setPickupMethod("ADMIN_VERIFIED_OVERRIDE");
+                  setSelectedEmergencyRequestId(req.id);
+                  setGuardianName(req.pickupPersonName);
+                  setGuardianRelationship(req.pickupPersonRelationship);
+                  setOverrideIdDocVerified(true);
+                  setPickupVerified(true);
+                }}
+              />
 
               {/* Action Buttons */}
               <div className="flex flex-wrap gap-2 rounded-xl border border-slate-200 p-3 dark:border-slate-800">
@@ -1765,38 +1803,59 @@ export default function AdminBookingsPage() {
                           )}
 
                           {pickupMethod === "ADMIN_VERIFIED_OVERRIDE" && (
-                            <div className="grid grid-cols-1 gap-2 rounded-lg border border-amber-300 bg-amber-50/70 p-3 sm:col-span-2 sm:grid-cols-2 dark:border-amber-900 dark:bg-amber-950/30">
-                              <p className="text-[11px] font-semibold text-amber-800 sm:col-span-2 dark:text-amber-200">
-                                Controlled Emergency Override: Requires{" "}
-                                <code>attendance:override_pickup</code>{" "}
-                                permission, a distinct second approved
-                                administrator UUID, physical ID inspection, and
-                                a detailed justification (min 15 chars).
+                            <div className="grid grid-cols-1 gap-2 rounded-lg border border-amber-300 bg-amber-50/70 p-3 sm:col-span-2 dark:border-amber-900 dark:bg-amber-950/30">
+                              <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                                Two-Person Approved Emergency Release: Select an
+                                independently approved, unexpired emergency
+                                pickup request below. Entering another admin ID
+                                without independent second-admin session approval
+                                is blocked.
                               </p>
                               <div className="space-y-1">
-                                <Label>Second Approver Admin UUID</Label>
-                                <Input
+                                <Label>Approved Emergency Request</Label>
+                                <select
                                   required
-                                  value={overrideSecondAdminId}
-                                  onChange={(e) =>
-                                    setOverrideSecondAdminId(e.target.value)
-                                  }
-                                  placeholder="Distinct active admin UUID"
-                                />
+                                  value={selectedEmergencyRequestId}
+                                  onChange={(e) => {
+                                    const reqId = e.target.value;
+                                    setSelectedEmergencyRequestId(reqId);
+                                    const found =
+                                      selectedBooking.emergencyPickupRequests?.find(
+                                        (r) => r.id === reqId
+                                      );
+                                    if (found) {
+                                      setGuardianName(found.pickupPersonName);
+                                      setGuardianRelationship(
+                                        found.pickupPersonRelationship
+                                      );
+                                    }
+                                  }}
+                                  className="h-9 w-full rounded-lg border bg-white px-2.5 text-xs dark:bg-slate-900"
+                                >
+                                  <option value="">
+                                    Select approved emergency request...
+                                  </option>
+                                  {(selectedBooking.emergencyPickupRequests ?? [])
+                                    .filter(
+                                      (r) => r.effectiveStatus === "APPROVED"
+                                    )
+                                    .map((r) => (
+                                      <option key={r.id} value={r.id}>
+                                        {r.pickupPersonName} (
+                                        {r.pickupPersonRelationship}) — Approved
+                                        by{" "}
+                                        {r.secondAdminName ??
+                                          r.secondAdminEmail ??
+                                          "2nd Admin"}{" "}
+                                        · Expires{" "}
+                                        {new Date(
+                                          r.expiresAt
+                                        ).toLocaleTimeString()}
+                                      </option>
+                                    ))}
+                                </select>
                               </div>
-                              <div className="space-y-1">
-                                <Label>Physical ID Inspection Notes</Label>
-                                <Input
-                                  required
-                                  minLength={5}
-                                  value={overrideIdNotes}
-                                  onChange={(e) =>
-                                    setOverrideIdNotes(e.target.value)
-                                  }
-                                  placeholder="ID type, issuing state, verification notes"
-                                />
-                              </div>
-                              <label className="flex items-center gap-2 text-xs font-medium sm:col-span-2">
+                              <label className="flex items-center gap-2 text-xs font-medium">
                                 <input
                                   type="checkbox"
                                   required
@@ -1805,8 +1864,8 @@ export default function AdminBookingsPage() {
                                     setOverrideIdDocVerified(e.target.checked)
                                   }
                                 />
-                                Confirm physical government photo ID was
-                                inspected in person
+                                Confirm physical government photo ID matches the
+                                approved emergency pickup person at release
                               </label>
                             </div>
                           )}

@@ -1,7 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, KeyRound, Plus, ShieldCheck, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  Clock,
+  KeyRound,
+  Lock,
+  MailCheck,
+  MailWarning,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,14 +28,49 @@ interface PickupAuthorizationSectionProps {
   childId: string;
   centerId?: string | null;
   parentName?: string | null;
+  parentEmailVerified?: boolean;
   items: AdminAuthorizedPickupItem[];
   onUpdated: () => Promise<void>;
+}
+
+function DeliveryStatusBadge({ status }: { status?: string }) {
+  if (!status || status === "NONE") return null;
+  if (status === "SENT") {
+    return (
+      <Badge
+        variant="outline"
+        className="border-[#BCE6DF] bg-[#EAF8F5] text-[10px] text-[#087F78] dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-200"
+      >
+        <MailCheck className="mr-1 h-2.5 w-2.5" />
+        OTP Email Sent
+      </Badge>
+    );
+  }
+  if (status === "FAILED" || status === "BLOCKED_UNVERIFIED_EMAIL") {
+    return (
+      <Badge
+        variant="outline"
+        className="border-rose-300 bg-rose-50 text-[10px] text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+      >
+        <MailWarning className="mr-1 h-2.5 w-2.5" />
+        {status === "BLOCKED_UNVERIFIED_EMAIL"
+          ? "Guardian Email Unverified"
+          : "OTP Delivery Failed"}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="text-[10px]">
+      Delivery: {status}
+    </Badge>
+  );
 }
 
 export function PickupAuthorizationSection({
   childId,
   centerId,
   parentName,
+  parentEmailVerified,
   items,
   onUpdated,
 }: PickupAuthorizationSectionProps) {
@@ -34,12 +80,11 @@ export function PickupAuthorizationSection({
   const [contactPhone, setContactPhone] = useState("");
   const [guardianPin, setGuardianPin] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
-  const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [challengeCode, setChallengeCode] = useState("");
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokeReason, setRevokeReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -48,6 +93,7 @@ export function PickupAuthorizationSection({
     setBusy(true);
     setError(null);
     setFeedback(null);
+    setWarning(null);
     try {
       const created = await pickupApi.createForChild(childId, {
         centerId: centerId ?? null,
@@ -63,11 +109,15 @@ export function PickupAuthorizationSection({
       setContactPhone("");
       setGuardianPin("");
       setExpiresAt("");
-      setFeedback(
-        created.guardianConfirmationRequired
-          ? "Pickup contact created in PENDING_GUARDIAN state. Registered parent must confirm the 6-digit verification code before delegate can collect child."
-          : "Pickup contact registered."
-      );
+
+      // Never show a success message claiming OTP dispatch if email delivery failed or guardian email is unverified!
+      if (created.otpDispatched) {
+        setFeedback(created.deliveryMessage);
+      } else if (created.guardianConfirmationRequired) {
+        setWarning(created.deliveryMessage);
+      } else {
+        setFeedback(created.deliveryMessage);
+      }
       await onUpdated();
     } catch (err) {
       setError(extractApiErrorMessage(err));
@@ -76,18 +126,19 @@ export function PickupAuthorizationSection({
     }
   };
 
-  const handleConfirmGuardian = async (pickupId: string) => {
-    if (busy || challengeCode.trim().length !== 6) return;
+  const handleResendChallenge = async (pickupId: string) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     setFeedback(null);
+    setWarning(null);
     try {
-      await pickupApi.confirmGuardian(pickupId, {
-        guardianVerificationCode: challengeCode.trim(),
-      });
-      setConfirmingId(null);
-      setChallengeCode("");
-      setFeedback("Guardian verification code confirmed; delegate is now ACTIVE.");
+      const res = await pickupApi.resendChallenge(pickupId);
+      if (res.otpDispatched) {
+        setFeedback(res.deliveryMessage);
+      } else {
+        setWarning(res.deliveryMessage);
+      }
       await onUpdated();
     } catch (err) {
       setError(extractApiErrorMessage(err));
@@ -101,6 +152,7 @@ export function PickupAuthorizationSection({
     setBusy(true);
     setError(null);
     setFeedback(null);
+    setWarning(null);
     try {
       await pickupApi.revoke(pickupId, { reason: revokeReason.trim() });
       setRevokingId(null);
@@ -142,13 +194,24 @@ export function PickupAuthorizationSection({
         <span className="font-semibold text-slate-700 dark:text-slate-300">
           {parentName ?? "Registered Parent"}
         </span>{" "}
-        (eligible with Government Photo ID). Third-party delegates require
-        parent verification before becoming ACTIVE.
+        {parentEmailVerified === false ? (
+          <span className="font-semibold text-rose-600">
+            (Email Unverified — Guardian OTP delivery blocked)
+          </span>
+        ) : (
+          "(verified email receives guardian-controlled pickup confirmation link & 6-digit OTP)"
+        )}
+        . Administrators cannot activate or view guardian verification codes.
       </p>
 
       {feedback && (
         <div className="rounded-lg border border-[#BCE6DF] bg-[#EAF8F5] px-2.5 py-1.5 text-[11px] text-[#087F78] dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200">
           {feedback}
+        </div>
+      )}
+      {warning && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          {warning}
         </div>
       )}
       {error && (
@@ -217,7 +280,7 @@ export function PickupAuthorizationSection({
               disabled={busy}
               className="bg-[#087F78] text-white hover:bg-[#06655F]"
             >
-              {busy ? "Saving..." : "Send Guardian Verification Challenge"}
+              {busy ? "Sending..." : "Email Guardian Verification Challenge"}
             </Button>
           </div>
         </form>
@@ -230,51 +293,106 @@ export function PickupAuthorizationSection({
               key={p.id}
               className="rounded-lg border border-slate-200/70 p-2.5 dark:border-slate-800"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
                     <span>{p.pickupPersonName}</span>
                     <span className="text-slate-400">({p.relationship})</span>
                     <StatusPill status={p.effectiveStatus} />
+                    {p.effectiveStatus === "PENDING_GUARDIAN" && (
+                      <DeliveryStatusBadge status={p.guardianOtpDeliveryStatus} />
+                    )}
                     {p.hasGuardianPin && (
                       <Badge variant="outline" className="text-[10px]">
                         <KeyRound className="mr-1 h-2.5 w-2.5" />
                         PIN Set
                       </Badge>
                     )}
+                    {p.isChallengeLocked &&
+                      p.effectiveStatus === "PENDING_GUARDIAN" && (
+                        <Badge
+                          variant="destructive"
+                          className="text-[10px]"
+                        >
+                          <Lock className="mr-1 h-2.5 w-2.5" />
+                          Challenge Locked
+                        </Badge>
+                      )}
                   </div>
                   <p className="text-[11px] text-slate-500">
                     Phone: {p.maskedContactPhone ?? "On file"} ·{" "}
                     {p.verificationMethod}
+                    {p.guardianConfirmedAt
+                      ? ` · Guardian Confirmed ${new Date(p.guardianConfirmedAt).toLocaleString()}`
+                      : ""}
                     {p.expiresAt
-                      ? ` · Expires ${new Date(p.expiresAt).toLocaleString()}`
+                      ? ` · Auth Expires ${new Date(p.expiresAt).toLocaleString()}`
                       : ""}
                   </p>
-                  {p.effectiveStatus !== "ACTIVE" && (
-                    <p className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                      <AlertTriangle className="h-3 w-3" />
-                      {p.effectiveStatus === "PENDING_GUARDIAN"
-                        ? "Awaiting parent 6-digit challenge confirmation before child release."
-                        : p.effectiveStatus === "REVOKED"
+                  {p.effectiveStatus === "PENDING_GUARDIAN" && (
+                    <div className="space-y-0.5 text-[11px]">
+                      <p className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3 text-[#087F78]" />
+                          Code v{p.challengeVersion ?? 1}
+                          {p.challengeExpiresAt
+                            ? p.isChallengeExpired
+                              ? " (Expired)"
+                              : ` expires ${new Date(p.challengeExpiresAt).toLocaleTimeString()}`
+                            : " (Not issued)"}
+                        </span>
+                        <span>
+                          · Attempts: {p.challengeAttempts ?? 0}/
+                          {p.challengeMaxAttempts ?? 5}
+                        </span>
+                        {p.resendAvailableAt && !p.canResendChallenge && (
+                          <span>
+                            · Resend after{" "}
+                            {new Date(p.resendAvailableAt).toLocaleTimeString()}
+                          </span>
+                        )}
+                      </p>
+                      {p.guardianOtpDeliveryError && (
+                        <p className="flex items-center gap-1 font-medium text-rose-600 dark:text-rose-400">
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          {p.guardianOtpDeliveryError}
+                        </p>
+                      )}
+                      {!p.guardianOtpDeliveryError && (
+                        <p className="flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300">
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
+                          Awaiting guardian confirmation via verified email link
+                          &amp; 6-digit OTP.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {p.effectiveStatus !== "ACTIVE" &&
+                    p.effectiveStatus !== "PENDING_GUARDIAN" && (
+                      <p className="flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="h-3 w-3" />
+                        {p.effectiveStatus === "REVOKED"
                           ? `Revoked${p.revokedReason ? `: ${p.revokedReason}` : ""}`
                           : "Pickup authorization window has expired."}
-                    </p>
-                  )}
+                      </p>
+                    )}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {p.effectiveStatus === "PENDING_GUARDIAN" && (
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
-                      onClick={() => {
-                        setConfirmingId(confirmingId === p.id ? null : p.id);
-                        setChallengeCode("");
-                      }}
+                      disabled={busy || p.canResendChallenge === false}
+                      onClick={() => void handleResendChallenge(p.id)}
                     >
-                      <CheckCircle2 className="mr-1 h-3 w-3 text-[#087F78]" />
-                      Verify Guardian OTP
+                      <RefreshCw className="mr-1 h-3 w-3 text-[#087F78]" />
+                      {p.guardianOtpDeliveryStatus === "FAILED"
+                        ? "Retry Email"
+                        : p.canResendChallenge === false
+                          ? "Cooldown Active"
+                          : "Resend OTP"}
                     </Button>
                   )}
                   {p.effectiveStatus !== "REVOKED" && (
@@ -294,27 +412,6 @@ export function PickupAuthorizationSection({
                   )}
                 </div>
               </div>
-
-              {confirmingId === p.id && (
-                <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
-                  <Input
-                    maxLength={6}
-                    value={challengeCode}
-                    onChange={(e) => setChallengeCode(e.target.value)}
-                    placeholder="6-digit parent challenge code"
-                    className="h-8 w-48 text-xs"
-                  />
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={busy || challengeCode.trim().length !== 6}
-                    className="bg-[#087F78] text-white hover:bg-[#06655F]"
-                    onClick={() => void handleConfirmGuardian(p.id)}
-                  >
-                    Activate Delegate
-                  </Button>
-                </div>
-              )}
 
               {revokingId === p.id && (
                 <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">

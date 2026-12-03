@@ -275,3 +275,40 @@ export function validateRuntimeConfiguration(
     checks,
   };
 }
+
+/**
+ * Resolves the configured public application origin (`NEXT_PUBLIC_APP_URL`)
+ * without a trailing slash.
+ */
+export function resolvePublicAppOrigin(
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const raw = env.NEXT_PUBLIC_APP_URL?.trim();
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      return parsed.origin;
+    } catch {
+      // Fall through to safe localhost default in non-production
+    }
+  }
+  return "http://localhost:3000";
+}
+
+/**
+ * Produces a redacted, log-safe error summary stripping PostgreSQL URIs,
+ * bearer tokens, and raw credential strings.
+ */
+export function sanitizeErrorForServerLog(error: unknown): string {
+  const raw =
+    error instanceof Error
+      ? `${error.name}: ${error.message}`
+      : typeof error === "string"
+        ? error
+        : "Unexpected server error";
+
+  return raw
+    .replace(/postgres(?:ql)?:\/\/[^\s"']+/gi, "[REDACTED_DB_URI]")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/\b\d{6}\b/g, "[REDACTED_CODE]");
+}

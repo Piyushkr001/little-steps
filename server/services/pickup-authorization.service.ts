@@ -20,11 +20,13 @@ import {
   sendGuardianPickupVerificationEmail,
 } from "../mail/guardian-verification.mail";
 import { checkRateLimit } from "../middleware/rate-limit";
+
 import {
-  generateCryptographicOtp,
+  generateNumericOtp,
   getAdminSessionSecretKey,
   getOtpHmacSecretKey,
 } from "../security/crypto";
+
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import { flushBookingNotificationOutbox } from "./booking-notifications.service";
@@ -753,7 +755,7 @@ export async function createChildPickupAuthorization(params: {
       !isDirectAuthenticatedGuardian && guardianEmailTrusted;
 
     const rawChallengeCode = shouldIssueOtpChallenge
-      ? generateCryptographicOtp()
+      ? generateNumericOtp()
       : null;
 
     const guardianChallengeExpiresAt = rawChallengeCode
@@ -1115,7 +1117,7 @@ export async function resendGuardianPickupChallenge(params: {
     }
 
     const nextVersion = (row.challengeVersion ?? 1) + 1;
-    const rawChallengeCode = generateCryptographicOtp();
+    const rawChallengeCode = generateNumericOtp();
     const nextExpiresAt = new Date(now.getTime() + GUARDIAN_CHALLENGE_TTL_MS);
     const nextChallengeHash = computeVersionedChallengeHash(
       row.id,

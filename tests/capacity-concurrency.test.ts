@@ -12,6 +12,7 @@ import {
 } from "../config/db";
 import {
   adminAuditLogs,
+  adminProfiles,
   attendanceEvents,
   authorizedPickups,
   bookingAllocations,
@@ -26,10 +27,15 @@ import {
   centerBookingPolicies,
   centers,
   children,
+  emergencyPickupApprovalRequests,
+  guardianVerificationOutbox,
   notifications,
   providers,
+  userRoles,
   users,
 } from "../config/schema";
+import { ALL_ADMIN_PERMISSIONS } from "../server/security/permissions";
+import { setGuardianVerificationMailInterceptorForTests } from "../server/mail/guardian-verification.mail";
 import { checkInChild, checkOutChild } from "../server/services/attendance.service";
 import { checkCenterAvailability } from "../server/services/availability.service";
 import { enqueueBookingNotification } from "../server/services/booking-notifications.service";
@@ -42,9 +48,18 @@ import {
 } from "../server/services/booking.service";
 import { cleanupExpiredBookingHolds } from "../server/services/capacity.service";
 import {
+  createEmergencyPickupRequest,
+  reviewEmergencyPickupRequest,
+} from "../server/services/emergency-pickup.service";
+import {
   processNotificationOutboxBatch,
   setOutboxEmailInterceptorForTests,
 } from "../server/services/notification-outbox.worker";
+import {
+  confirmPickupAuthorizationByGuardian,
+  createChildPickupAuthorization,
+  setPickupChallengeInterceptorForTests,
+} from "../server/services/pickup-authorization.service";
 import { localWallTimeToUtc } from "../server/services/timezone.utils";
 import { makeTestAdmin } from "./_helpers/phase3-memory-db";
 
@@ -54,7 +69,7 @@ dotenv.config({ quiet: true });
  * Real PostgreSQL Phase 3 & Phase 3.1 Concurrency, Locking & Rollback Integration Suite.
  *
  * Verifies genuine PostgreSQL `BEGIN` / `COMMIT` / `ROLLBACK`, `pg_advisory_xact_lock`,
- * `FOR UPDATE` & `FOR UPDATE SKIP LOCKED` row locking across Scenarios A–I:
+ * `FOR UPDATE` & `FOR UPDATE SKIP LOCKED` row locking across Scenarios A–L:
  *  A. Final available place race across concurrent PG connections
  *  B. Concurrent duplicate Idempotency-Key submission (1 booking created, clean replay)
  *  C. Conflicting idempotency payload (409) & cross-actor isolation
@@ -64,6 +79,9 @@ dotenv.config({ quiet: true });
  *  G. Concurrent notification outbox workers (`FOR UPDATE SKIP LOCKED`) & once-only in-app index
  *  H. Read-only GET availability on expired holds & concurrent hold cleanup idempotency
  *  I. Injected failure rollback guarantees across booking, assignment, checkout & reconciliation
+ *  J. Phase 3.2 Guardian OTP concurrent confirmation race & durable atomic 5-attempt lockout
+ *  K. Phase 3.2 Two-person emergency pickup DB CHECK constraint & single-use concurrent checkout
+ *  L. Phase 3.2 Concurrent historical reconciliation locking & idempotency `actor_id -> users.id` FK
  *
  * SAFETY: Requires `TEST_DATABASE_URL` distinct from `DATABASE_URL`.
  * CI ENFORCEMENT: Never skips silently when `CI=true` or `REQUIRE_PG_TESTS=true`.
@@ -101,9 +119,13 @@ async function runCapacityConcurrencyPgSuite() {
   const mutableEnv = process.env as Record<string, string | undefined>;
   const origNodeEnv = mutableEnv.NODE_ENV;
   const origSessionSecret = process.env.ADMIN_SESSION_SECRET;
+  const origOtpSecret = process.env.ADMIN_OTP_HMAC_SECRET;
   mutableEnv.NODE_ENV = "test";
   process.env.ADMIN_SESSION_SECRET =
     "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
+  process.env.ADMIN_OTP_HMAC_SECRET =
+    process.env.ADMIN_OTP_HMAC_SECRET ||
+    "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
   setDatabaseInstanceForTests(null);
 
   assert.equal(resolveDatabaseConnectionString(process.env), testDbUrl);
@@ -739,11 +761,361 @@ async function runCapacityConcurrencyPgSuite() {
     });
     assert.equal(pgReconDry.dryRun, true);
 
+    // Scenario J (Phase 3.2): Real PG Guardian OTP Concurrent Confirmation Race & Atomic Lockout
+    console.log("PG-J. Guardian OTP Concurrent Confirmation Race & Durable Atomic 5-Attempt Lockout...");
+    const capturedChallenges: Array<{
+      pickupId: string;
+      verificationCode: string;
+      confirmationToken: string;
+      parentEmail: string;
+    }> = [];
+    setGuardianVerificationMailInterceptorForTests(async () => {
+      // Simulate successful SMTP delivery in CI PostgreSQL test
+    });
+    setPickupChallengeInterceptorForTests((payload) => {
+      capturedChallenges.push({
+        pickupId: payload.pickupId,
+        verificationCode: payload.verificationCode,
+        confirmationToken: payload.confirmationToken,
+        parentEmail: payload.parentEmail,
+      });
+    });
+
+    const pgPickupRace = await createChildPickupAuthorization({
+      childId: childA!.id,
+      centerId: center!.id,
+      pickupPersonName: "PG Uncle Vikram",
+      relationship: "Uncle",
+      verificationMethod: "GOVERNMENT_ID",
+      admin,
+    });
+    assert.equal(pgPickupRace.pickup.authorizationStatus, "PENDING_GUARDIAN");
+    assert.equal(pgPickupRace.otpDispatched, true);
+    const raceChallenge = capturedChallenges.find(
+      (c) => c.pickupId === pgPickupRace.pickup.id
+    );
+    assert.ok(raceChallenge);
+    assert.equal(raceChallenge.parentEmail, parentA!.email);
+
+    const [pgOutboxRow] = await db
+      .select()
+      .from(guardianVerificationOutbox)
+      .where(eq(guardianVerificationOutbox.pickupId, pgPickupRace.pickup.id));
+    assert.equal(pgOutboxRow?.deliveryStatus, "SENT");
+    assert.ok(
+      !JSON.stringify(pgOutboxRow).includes(raceChallenge.verificationCode),
+      "Plaintext guardian OTP must never be persisted in PostgreSQL outbox"
+    );
+
+    // Two concurrent confirmation calls with valid token + OTP -> strictly ONE winner!
+    const [otpRace1, otpRace2] = await Promise.allSettled([
+      confirmPickupAuthorizationByGuardian({
+        pickupId: pgPickupRace.pickup.id,
+        guardianConfirmationToken: raceChallenge.confirmationToken,
+        guardianVerificationCode: raceChallenge.verificationCode,
+        ipAddress: "127.0.0.1",
+      }),
+      confirmPickupAuthorizationByGuardian({
+        pickupId: pgPickupRace.pickup.id,
+        guardianConfirmationToken: raceChallenge.confirmationToken,
+        guardianVerificationCode: raceChallenge.verificationCode,
+        ipAddress: "127.0.0.1",
+      }),
+    ]);
+    assert.equal(
+      [otpRace1, otpRace2].filter((r) => r.status === "fulfilled").length,
+      1,
+      "Exactly ONE concurrent guardian OTP confirmation must win"
+    );
+    assert.equal(
+      [otpRace1, otpRace2].filter((r) => r.status === "rejected").length,
+      1
+    );
+
+    // Durable atomic 5-attempt lockout on real PostgreSQL (attempts must COMMIT even on wrong code!)
+    const pgPickupLockout = await createChildPickupAuthorization({
+      childId: childB!.id,
+      centerId: center!.id,
+      pickupPersonName: "PG Cousin Priya",
+      relationship: "Cousin",
+      verificationMethod: "GOVERNMENT_ID",
+      admin,
+    });
+    const lockChallenge = capturedChallenges.find(
+      (c) => c.pickupId === pgPickupLockout.pickup.id
+    );
+    assert.ok(lockChallenge);
+    const badOtp =
+      lockChallenge.verificationCode === "000000" ? "999999" : "000000";
+
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await assert.rejects(() =>
+        confirmPickupAuthorizationByGuardian({
+          pickupId: pgPickupLockout.pickup.id,
+          guardianConfirmationToken: lockChallenge.confirmationToken,
+          guardianVerificationCode: badOtp,
+          ipAddress: "127.0.0.2",
+        })
+      );
+    }
+
+    const [lockedPickupRow] = await db
+      .select()
+      .from(authorizedPickups)
+      .where(eq(authorizedPickups.id, pgPickupLockout.pickup.id));
+    assert.equal(lockedPickupRow?.guardianChallengeAttempts, 5);
+    assert.ok(lockedPickupRow?.guardianChallengeLockedAt);
+
+    // Even the correct OTP MUST now be blocked with 423 LOCKED
+    await assert.rejects(
+      () =>
+        confirmPickupAuthorizationByGuardian({
+          pickupId: pgPickupLockout.pickup.id,
+          guardianConfirmationToken: lockChallenge.confirmationToken,
+          guardianVerificationCode: lockChallenge.verificationCode,
+          ipAddress: "127.0.0.2",
+        }),
+      (err: unknown) => (err as { statusCode?: number }).statusCode === 423
+    );
+
+    // Scenario K (Phase 3.2): Real PG Two-Person Emergency Pickup DB CHECK Constraint & Concurrent Single-Use Checkout
+    console.log("PG-K. Emergency Pickup DB Self-Approval CHECK Constraint & Single-Use Concurrent Checkout...");
+    for (const u of [adminUser!, adminUser2!]) {
+      await db.insert(userRoles).values({
+        userId: u.id,
+        role: "SUPER_ADMIN",
+        isActive: true,
+      });
+      await db.insert(adminProfiles).values({
+        userId: u.id,
+        department: "Safeguarding",
+        title: u.name,
+        isApproved: true,
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+      });
+    }
+
+    const emergStart = t(19, 9);
+    const emergEnd = t(19, 11);
+    const bEmerg = await createBooking({
+      parentId: parentA!.id,
+      childId: childA!.id,
+      centerId: center!.id,
+      careType: "HOURLY",
+      startTime: emergStart,
+      endTime: emergEnd,
+      confirmImmediately: true,
+      admin,
+    });
+    await checkInChild({
+      bookingId: bEmerg.booking.id,
+      centerId: center!.id,
+      childId: childA!.id,
+      actualTimestamp: emergStart,
+      authorizedGuardianName: parentA!.name,
+      authorizedGuardianRelationship: "Parent",
+      admin,
+    });
+
+    // Direct PostgreSQL CHECK constraint `emerg_pickup_req_distinct_admins` rejects self-approval (23514)
+    await assert.rejects(
+      () =>
+        db.insert(emergencyPickupApprovalRequests).values({
+          bookingId: bEmerg.booking.id,
+          childId: childA!.id,
+          centerId: center!.id,
+          pickupPersonName: "Self Approval Bypass Attempt",
+          pickupPersonRelationship: "Aunt",
+          identityDocumentVerified: true,
+          identityVerificationNotes: "Bypass attempt",
+          reason: "Direct DB self-approval constraint verification test",
+          requestFingerprint: "a".repeat(64),
+          requestingAdminId: adminUser!.id,
+          secondAdminId: adminUser!.id,
+          status: "APPROVED",
+          expiresAt: new Date(Date.now() + 15 * 60_000),
+        }),
+      (err: unknown) => {
+        const code =
+          (err as { code?: string; cause?: { code?: string } })?.code ??
+          (err as { cause?: { code?: string } })?.cause?.code;
+        return code === "23514";
+      }
+    );
+
+    const pgEmergReq = await createEmergencyPickupRequest({
+      bookingId: bEmerg.booking.id,
+      centerId: center!.id,
+      childId: childA!.id,
+      pickupPersonName: "Dr. Ananya Emergency",
+      pickupPersonRelationship: "Maternal Aunt",
+      identityDocumentVerified: true,
+      identityVerificationNotes: "Verified passport in person",
+      reason: "Parent hospitalized; emergency two-person release verification",
+      admin,
+    });
+    await reviewEmergencyPickupRequest({
+      requestId: pgEmergReq.id,
+      decision: "APPROVED",
+      reviewNotes: "Second director independently verified emergency release",
+      secondAdmin: admin2,
+    });
+
+    // Two concurrent checkouts referencing the SAME approved emergencyRequestId -> strictly ONE succeeds!
+    const [emOut1, emOut2] = await Promise.allSettled([
+      checkOutChild({
+        bookingId: bEmerg.booking.id,
+        centerId: center!.id,
+        actualTimestamp: emergEnd,
+        authorizedGuardianName: "Dr. Ananya Emergency",
+        authorizedGuardianRelationship: "Maternal Aunt",
+        pickupVerificationMethod: "ADMIN_VERIFIED_OVERRIDE",
+        pickupVerified: true,
+        emergencyOverride: {
+          emergencyRequestId: pgEmergReq.id,
+          identityDocumentVerified: true,
+        },
+        admin,
+      }),
+      checkOutChild({
+        bookingId: bEmerg.booking.id,
+        centerId: center!.id,
+        actualTimestamp: emergEnd,
+        authorizedGuardianName: "Dr. Ananya Emergency",
+        authorizedGuardianRelationship: "Maternal Aunt",
+        pickupVerificationMethod: "ADMIN_VERIFIED_OVERRIDE",
+        pickupVerified: true,
+        emergencyOverride: {
+          emergencyRequestId: pgEmergReq.id,
+          identityDocumentVerified: true,
+        },
+        admin,
+      }),
+    ]);
+    assert.equal(
+      [emOut1, emOut2].filter((r) => r.status === "fulfilled").length,
+      1,
+      "Exactly ONE concurrent emergency checkout may consume an approval"
+    );
+    assert.equal(
+      [emOut1, emOut2].filter((r) => r.status === "rejected").length,
+      1
+    );
+
+    const [consumedEmergRow] = await db
+      .select()
+      .from(emergencyPickupApprovalRequests)
+      .where(eq(emergencyPickupApprovalRequests.id, pgEmergReq.id));
+    assert.equal(consumedEmergRow?.status, "CONSUMED");
+
+    // Unique partial index `attendance_events_emerg_req_unique_idx` rejects duplicate linkage (23505)
+    await assert.rejects(
+      () =>
+        db.insert(attendanceEvents).values({
+          bookingId: bEmerg.booking.id,
+          childId: childA!.id,
+          centerId: center!.id,
+          eventType: "CHECK_OUT",
+          eventTimestamp: emergEnd,
+          performedBy: adminUser!.id,
+          performedByRole: "SUPER_ADMIN",
+          authorizedGuardianName: "Dr. Ananya Emergency",
+          authorizedGuardianRelationship: "Maternal Aunt",
+          pickupVerificationMethod: "ADMIN_VERIFIED_OVERRIDE",
+          pickupVerified: true,
+          emergencyApprovalRequestId: pgEmergReq.id,
+        }),
+      (err: unknown) => {
+        const code =
+          (err as { code?: string; cause?: { code?: string } })?.code ??
+          (err as { cause?: { code?: string } })?.cause?.code;
+        return code === "23505";
+      }
+    );
+
+    // Scenario L (Phase 3.2): Idempotency `actor_id -> users.id` FK with actingProviderId + Concurrent Historical Reconciliation
+    console.log("PG-L. Idempotency actor_id->users.id FK & Concurrent Historical Reconciliation...");
+    const provActorKey = `pg-prov-actor-${runTag}`;
+    const provBooking = await createBooking({
+      parentId: parentB!.id,
+      childId: childB!.id,
+      centerId: staffingRaceCenter!.id,
+      careType: "HOURLY",
+      startTime: t(18, 9),
+      endTime: t(18, 11),
+      idempotencyKey: provActorKey,
+      actingProviderId: provider!.id,
+      admin,
+    });
+    const [provIdempRow] = await db
+      .select()
+      .from(bookingOperationIdempotency)
+      .where(eq(bookingOperationIdempotency.idempotencyKey, provActorKey));
+    assert.equal(provIdempRow?.actorId, admin.id);
+    assert.equal(provIdempRow?.providerId, provider!.id);
+    assert.equal(provIdempRow?.centerId, staffingRaceCenter!.id);
+    await cancelBooking({
+      bookingId: provBooking.booking.id,
+      reason: "Cleanup after PG-L actor check",
+      bypassCutoff: true,
+      admin,
+    });
+
+    // Seed a legacy CONFIRMED booking on an open day with NO allocation row, then run two concurrent reconciliations!
+    const [legacyBk] = await db
+      .insert(bookings)
+      .values({
+        bookingReference: `PG-LEG-${runTag}`,
+        parentId: parentA!.id,
+        childId: childA!.id,
+        providerId: provider!.id,
+        centerId: center!.id,
+        status: "CONFIRMED",
+        careType: "HOURLY",
+        ageGroup: "Infant",
+        startTime: t(18, 13),
+        endTime: t(18, 15),
+        totalAmount: "60.00",
+        paymentStatus: "PAID",
+      })
+      .returning();
+
+    const [recon1, recon2] = await Promise.all([
+      executeHistoricalBookingReconciliation({
+        dryRun: false,
+        reason: "Concurrent PG-L reconciliation worker 1",
+        admin,
+      }),
+      executeHistoricalBookingReconciliation({
+        dryRun: false,
+        reason: "Concurrent PG-L reconciliation worker 2",
+        admin: admin2,
+      }),
+    ]);
+    assert.equal(recon1.dryRun, false);
+    assert.equal(recon2.dryRun, false);
+    const legacyAllocs = await db
+      .select()
+      .from(bookingAllocations)
+      .where(
+        and(
+          eq(bookingAllocations.bookingId, legacyBk!.id),
+          eq(bookingAllocations.status, "CONFIRMED")
+        )
+      );
+    assert.equal(
+      legacyAllocs.length,
+      1,
+      "Concurrent historical reconciliation must backfill strictly ONE confirmed allocation"
+    );
+
     console.log("==================================================================");
-    console.log("ALL REAL POSTGRESQL PHASE 3.1 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
+    console.log("ALL REAL POSTGRESQL PHASE 3.1 & 3.2 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
     console.log("==================================================================");
   } finally {
     setOutboxEmailInterceptorForTests(null);
+    setGuardianVerificationMailInterceptorForTests(null);
+    setPickupChallengeInterceptorForTests(null);
 
     // Clean up in FK-safe order (attendance_events -> bookings -> children -> providers -> users)
     const safeExec = async (fn: () => PromiseLike<unknown>) => {
@@ -773,6 +1145,11 @@ async function runCapacityConcurrencyPgSuite() {
         );
         await safeExec(() =>
           db
+            .delete(emergencyPickupApprovalRequests)
+            .where(inArray(emergencyPickupApprovalRequests.bookingId, bkIds))
+        );
+        await safeExec(() =>
+          db
             .delete(notifications)
             .where(inArray(notifications.entityId, bkIds))
         );
@@ -790,6 +1167,11 @@ async function runCapacityConcurrencyPgSuite() {
     if (createdChildIds.length > 0) {
       await safeExec(() =>
         db
+          .delete(guardianVerificationOutbox)
+          .where(inArray(guardianVerificationOutbox.childId, createdChildIds))
+      );
+      await safeExec(() =>
+        db
           .delete(authorizedPickups)
           .where(inArray(authorizedPickups.childId, createdChildIds))
       );
@@ -802,6 +1184,14 @@ async function runCapacityConcurrencyPgSuite() {
         db
           .delete(bookingOperationIdempotency)
           .where(inArray(bookingOperationIdempotency.actorId, createdUserIds))
+      );
+      await safeExec(() =>
+        db
+          .delete(adminProfiles)
+          .where(inArray(adminProfiles.userId, createdUserIds))
+      );
+      await safeExec(() =>
+        db.delete(userRoles).where(inArray(userRoles.userId, createdUserIds))
       );
     }
     for (const uid of createdUserIds) {
@@ -817,6 +1207,9 @@ async function runCapacityConcurrencyPgSuite() {
     }
     if (origSessionSecret !== undefined) {
       process.env.ADMIN_SESSION_SECRET = origSessionSecret;
+    }
+    if (origOtpSecret !== undefined) {
+      process.env.ADMIN_OTP_HMAC_SECRET = origOtpSecret;
     }
     await closeDatabasePool();
   }

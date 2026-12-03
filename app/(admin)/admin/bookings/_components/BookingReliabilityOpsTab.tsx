@@ -4,10 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   CheckCircle2,
+  Clock,
   Database,
   MailWarning,
+  Play,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -21,8 +24,11 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  type AdminEmergencyPickupRequest,
+  type AdminMaintenanceTelemetry,
   type AdminNotificationOutboxItem,
   bookings as bookingsApi,
+  emergencyPickups as emergencyApi,
   type HistoricalBookingReconciliationReport,
 } from "@/lib/api/admin-api";
 import { extractApiErrorMessage } from "@/lib/api/axios-client";
@@ -33,15 +39,22 @@ export function BookingReliabilityOpsTab({
 }: {
   selectedCenterId?: string;
 }) {
-  const [outboxItems, setOutboxItems] = useState<AdminNotificationOutboxItem[]>([]);
+  const [outboxItems, setOutboxItems] = useState<AdminNotificationOutboxItem[]>(
+    []
+  );
   const [report, setReport] =
     useState<HistoricalBookingReconciliationReport | null>(null);
+  const [maintenanceStatus, setMaintenanceStatus] =
+    useState<AdminMaintenanceTelemetry | null>(null);
+  const [pendingEmergencies, setPendingEmergencies] = useState<
+    AdminEmergencyPickupRequest[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reconcileReason, setReconcileReason] = useState(
-    "Scheduled Phase 3.1 booking allocation and staffing integrity reconciliation"
+    "Scheduled Phase 3.2 booking allocation, eligibility, and staffing integrity reconciliation"
   );
   const [confirmLiveWrite, setConfirmLiveWrite] = useState(false);
 
@@ -49,12 +62,18 @@ export function BookingReliabilityOpsTab({
     setLoading(true);
     setError(null);
     try {
-      const [outbox, recReport] = await Promise.all([
+      const [outbox, recReport, maint, pendingEm] = await Promise.all([
         bookingsApi.listNotificationOutbox({ limit: 30 }),
         bookingsApi.getReconciliationReport(),
+        bookingsApi.getMaintenanceStatus().catch(() => null),
+        emergencyApi
+          .list({ status: "PENDING_SECOND_APPROVAL", limit: 20 })
+          .catch(() => []),
       ]);
       setOutboxItems(outbox);
       setReport(recReport);
+      setMaintenanceStatus(maint);
+      setPendingEmergencies(pendingEm);
     } catch (err) {
       setError(extractApiErrorMessage(err));
     } finally {
@@ -65,6 +84,28 @@ export function BookingReliabilityOpsTab({
   useEffect(() => {
     void Promise.resolve().then(loadData);
   }, [loadData]);
+
+  const handleRunMaintenance = async () => {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await bookingsApi.runMaintenanceCycle({
+        outboxBatchSize: 50,
+        holdBatchSize: 200,
+      });
+      setMessage(
+        res.skippedOverlappingRun
+          ? "Maintenance cycle skipped because another worker lease is currently active."
+          : `Maintenance cycle finished in ${res.durationMs}ms: ${res.outbox.delivered} notification(s) delivered, ${res.holds.expiredHoldsCleaned} expired hold(s) cleaned, ${res.expiredEmergencyRequestsCleaned} expired emergency approval(s) transitioned.`
+      );
+      await loadData();
+    } catch (err) {
+      setError(extractApiErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleProcessOutbox = async () => {
     setBusy(true);
@@ -91,7 +132,9 @@ export function BookingReliabilityOpsTab({
       await bookingsApi.retryNotificationOutboxItem(id, {
         reason: "Manual operator retry from Admin Portal",
       });
-      setMessage("Outbox item retried cleanly (in-app notifications remain deduplicated).");
+      setMessage(
+        "Outbox item retried cleanly (in-app notifications remain deduplicated)."
+      );
       await loadData();
     } catch (err) {
       setError(extractApiErrorMessage(err));
@@ -133,7 +176,7 @@ export function BookingReliabilityOpsTab({
       setMessage(
         dryRun
           ? `Dry-run completed (0 rows written): ${res.plannedActionsCount} automated action(s) planned; ${res.manualReviewCount} item(s) flagged for manual operator review.`
-          : `Controlled reconciliation applied: ${res.appliedAllocationsCreated} allocation(s) created, ${res.appliedAllocationsSynced} synced, ${res.appliedDuplicatesReleased} duplicate(s) released, ${res.appliedOrphanAssignmentsReleased} orphaned assignment(s) released.`
+          : `Controlled reconciliation applied: ${res.appliedAllocationsCreated} allocation(s) created, ${res.appliedAllocationsSynced} synced, ${res.appliedDuplicatesReleased} duplicate(s) released, ${res.appliedOrphanAssignmentsReleased} orphaned assignment(s) released${res.staleOrConflictingSkippedCount ? `, ${res.staleOrConflictingSkippedCount} stale/conflicting item(s) skipped during transactional revalidation` : ""}.`
       );
       setConfirmLiveWrite(false);
       await loadData();
@@ -157,6 +200,141 @@ export function BookingReliabilityOpsTab({
         </div>
       )}
 
+      {/* Scheduled Maintenance & Operational Telemetry */}
+      {maintenanceStatus && (
+        <Card className="border-[#BCE6DF] dark:border-slate-800">
+          <CardHeader className="flex flex-col gap-2 pb-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-sm font-bold">
+                <Clock className="h-4 w-4 text-[#087F78]" />
+                Scheduled Maintenance & Safeguarding Queue Health
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Idempotent lease-protected maintenance covering notification
+                retries, expired hold cleanup, and emergency approval expiry.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant="outline"
+                className={
+                  maintenanceStatus.schedulerSecretConfigured
+                    ? "border-[#BCE6DF] bg-[#EAF8F5] text-[10px] text-[#087F78]"
+                    : "border-amber-300 bg-amber-50 text-[10px] text-amber-800"
+                }
+              >
+                {maintenanceStatus.schedulerSecretConfigured
+                  ? "CRON_MAINTENANCE_SECRET Configured"
+                  : "CRON_MAINTENANCE_SECRET Unset"}
+              </Badge>
+              <Button
+                type="button"
+                size="xs"
+                disabled={busy || loading}
+                className="bg-[#087F78] text-white hover:bg-[#06655F]"
+                onClick={() => void handleRunMaintenance()}
+              >
+                <Play className="mr-1 h-3 w-3" />
+                Run Maintenance Cycle
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5 text-xs">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-lg border border-slate-200/80 p-2.5 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500">Pending Outbox</p>
+                <p className="text-base font-extrabold">
+                  {maintenanceStatus.pendingOutboxCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 p-2.5 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500">Retryable Failures</p>
+                <p className="text-base font-extrabold text-amber-700">
+                  {maintenanceStatus.retryableOutboxCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 p-2.5 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500">Permanently Failed</p>
+                <p className="text-base font-extrabold text-rose-700">
+                  {maintenanceStatus.permanentlyFailedOutboxCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 p-2.5 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500">Pending Guardian OTP</p>
+                <p className="text-base font-extrabold text-[#087F78]">
+                  {maintenanceStatus.pendingGuardianOtpCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 p-2.5 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500">Failed Guardian OTP</p>
+                <p className="text-base font-extrabold text-rose-700">
+                  {maintenanceStatus.failedGuardianOtpCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 p-2.5 dark:border-slate-800">
+                <p className="text-[11px] text-slate-500">Last Holds Cleaned</p>
+                <p className="text-base font-extrabold">
+                  {maintenanceStatus.lastExpiredHoldsCleanedCount}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Last Success:{" "}
+                {maintenanceStatus.lastSuccessAt
+                  ? `${new Date(maintenanceStatus.lastSuccessAt).toLocaleString()} (${maintenanceStatus.lastTriggerSource ?? "manual"})`
+                  : "Not yet recorded"}
+              </span>
+              {maintenanceStatus.lastFailureAt && (
+                <span className="text-rose-600">
+                  Last Failure:{" "}
+                  {new Date(maintenanceStatus.lastFailureAt).toLocaleString()}
+                  {maintenanceStatus.lastErrorSummary
+                    ? ` — ${maintenanceStatus.lastErrorSummary}`
+                    : ""}
+                </span>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Pending Second-Admin Emergency Approvals Banner */}
+      {pendingEmergencies.length > 0 && (
+        <Card className="border-amber-300 bg-amber-50/40 dark:border-amber-900 dark:bg-amber-950/20">
+          <CardHeader className="pb-2">
+            <CardTitle className="flex items-center gap-2 text-sm font-bold text-amber-900 dark:text-amber-200">
+              <ShieldAlert className="h-4 w-4 text-[#F2A65A]" />
+              Pending Second-Administrator Emergency Pickup Reviews (
+              {pendingEmergencies.length})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Open the corresponding booking in the Reservations or Attendance
+              tab to independently review and approve or reject.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-1.5 text-xs">
+            {pendingEmergencies.map((em) => (
+              <div
+                key={em.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2 dark:border-amber-900 dark:bg-slate-900"
+              >
+                <div>
+                  <span className="font-mono font-bold">
+                    {em.bookingReference ?? em.bookingId.slice(0, 8)}
+                  </span>{" "}
+                  · {em.pickupPersonName} ({em.pickupPersonRelationship}) ·
+                  Requested by {em.requestingAdminName ?? em.requestingAdminEmail}
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Expires {new Date(em.expiresAt).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Top Maintenance & Reconciliation Controls */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="border-slate-200/80 dark:border-slate-800">
@@ -166,8 +344,9 @@ export function BookingReliabilityOpsTab({
               Historical Booking Reconciliation & Hold Maintenance
             </CardTitle>
             <CardDescription className="text-xs">
-              GET availability queries are strictly read-only. Run bounded
-              expired-hold cleanup or dry-run/controlled historical backfill here.
+              Execution revalidates booking status, centre/provider eligibility,
+              child age bands, capacity exceptions, and caregiver ratios
+              atomically inside PostgreSQL locks.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 text-xs">

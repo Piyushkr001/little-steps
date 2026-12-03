@@ -19,6 +19,7 @@ import {
   createAvailabilityExceptionSchema,
   createBookingSchema,
   createCaregiverShiftSchema,
+  createEmergencyPickupRequestSchema,
   executeBookingReconciliationSchema,
   processOutboxBatchSchema,
   rejectBookingSchema,
@@ -30,9 +31,12 @@ import {
   requestDocumentsSchema,
   requestOtpSchema,
   rescheduleBookingSchema,
+  resendGuardianPickupChallengeSchema,
   resendOtpSchema,
   retryOutboxItemSchema,
+  reviewEmergencyPickupRequestSchema,
   revokeAuthorizedPickupSchema,
+  runMaintenanceCycleSchema,
   updateBookingStatusSchema,
   updateCaregiverShiftSchema,
   updateCenterStatusSchema,
@@ -46,6 +50,7 @@ import {
   upsertCapacityRulesSchema,
   verifyOtpSchema,
 } from "../lib/admin/validation";
+import { GuardianMailDeliveryError } from "./mail/guardian-verification.mail";
 import { AdminMailDeliveryError } from "./mail/nodemailer";
 import { checkRateLimit } from "./middleware/rate-limit";
 import {
@@ -117,16 +122,28 @@ import {
   updateChildAgeVerification,
 } from "./services/child-eligibility.service";
 import {
+  createEmergencyPickupRequest,
+  getEmergencyPickupRequestById,
+  listEmergencyPickupRequests,
+  reviewEmergencyPickupRequest,
+} from "./services/emergency-pickup.service";
+import {
   listBookingNotificationOutbox,
   processNotificationOutboxBatch,
   retryNotificationOutboxItem,
 } from "./services/notification-outbox.worker";
+import { inspectAdminPermissionsImpactReport } from "./services/permissions-diagnostics.service";
 import {
   confirmPickupAuthorizationByGuardian,
   createChildPickupAuthorization,
   listChildAuthorizedPickups,
+  resendGuardianPickupChallenge,
   revokePickupAuthorization,
 } from "./services/pickup-authorization.service";
+import {
+  getScheduledMaintenanceStatus,
+  runScheduledMaintenanceCycle,
+} from "./services/scheduled-maintenance.service";
 import { validateRuntimeConfiguration } from "./config/runtime-config";
 import {
   getAdminDashboardActivity,
@@ -1852,11 +1869,32 @@ export async function dispatchAdminApiRequest(
         status: 201,
         body: {
           success: true,
-          message:
-            created.pickup.authorizationStatus === "ACTIVE"
-              ? "Authorized pickup contact registered and activated."
-              : "Authorized pickup contact created in PENDING_GUARDIAN state; verification challenge dispatched to registered parent.",
+          message: created.deliveryMessage,
           data: created,
+        },
+      };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "authorized-pickups" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "resend-challenge"
+    ) {
+      await requireAdminPermission(admin, "attendance:manage", req, routeKey);
+      resendGuardianPickupChallengeSchema.parse(req.body ?? {});
+      const resent = await resendGuardianPickupChallenge({
+        pickupId: req.segments[1]!,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: resent.deliveryMessage,
+          data: resent,
         },
       };
     }
@@ -1872,6 +1910,7 @@ export async function dispatchAdminApiRequest(
       const confirmed = await confirmPickupAuthorizationByGuardian({
         pickupId: req.segments[1]!,
         guardianVerificationCode: parsed.guardianVerificationCode,
+        guardianConfirmationToken: parsed.guardianConfirmationToken,
         admin,
         ipAddress: req.ipAddress,
         userAgent: req.userAgent,
@@ -1912,6 +1951,158 @@ export async function dispatchAdminApiRequest(
     }
 
     // ==========================================
+    // 5d. Phase 3.2 Independent Two-Person Emergency Pickup Endpoints
+    // ==========================================
+
+    if (routeKey === "GET /emergency-pickup-requests") {
+      await requireAdminPermission(admin, "attendance:read", req, routeKey);
+      const items = await listEmergencyPickupRequests({
+        bookingId: req.query.bookingId,
+        centerId: req.query.centerId,
+        status: req.query.status,
+        limit: req.query.limit ? Number(req.query.limit) : 50,
+      });
+      return { status: 200, body: { success: true, data: items } };
+    }
+
+    if (
+      method === "GET" &&
+      req.segments[0] === "emergency-pickup-requests" &&
+      req.segments.length === 2
+    ) {
+      await requireAdminPermission(admin, "attendance:read", req, routeKey);
+      const item = await getEmergencyPickupRequestById(req.segments[1]!);
+      return { status: 200, body: { success: true, data: item } };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "emergency-pickup-requests" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "review"
+    ) {
+      await requireAdminPermission(
+        admin,
+        "attendance:approve_emergency_pickup",
+        req,
+        routeKey
+      );
+      const rate = await checkRateLimit(
+        `emerg-pickup-review:${admin.id}`,
+        20,
+        10 * 60_000
+      );
+      if (!rate.allowed) {
+        return {
+          status: 429,
+          body: {
+            success: false,
+            error: {
+              code: "RATE_LIMIT_EXCEEDED",
+              message: "Too many emergency pickup review attempts.",
+            },
+          },
+        };
+      }
+      const parsed = reviewEmergencyPickupRequestSchema.parse(req.body);
+      const reviewed = await reviewEmergencyPickupRequest({
+        requestId: req.segments[1]!,
+        decision: parsed.decision,
+        reviewNotes: parsed.reviewNotes,
+        stepUpOtp: parsed.stepUpOtp,
+        secondAdmin: admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message:
+            parsed.decision === "APPROVED"
+              ? "Independent second-administrator emergency pickup approval recorded."
+              : "Emergency pickup request rejected.",
+          data: reviewed,
+        },
+      };
+    }
+
+    if (
+      method === "GET" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "emergency-pickup-requests"
+    ) {
+      await requireAdminPermission(admin, "attendance:read", req, routeKey);
+      const items = await listEmergencyPickupRequests({
+        bookingId: req.segments[1]!,
+      });
+      return { status: 200, body: { success: true, data: items } };
+    }
+
+    if (
+      method === "POST" &&
+      req.segments[0] === "bookings" &&
+      req.segments.length === 3 &&
+      req.segments[2] === "emergency-pickup-requests"
+    ) {
+      await requireAdminPermission(
+        admin,
+        "attendance:override_pickup",
+        req,
+        routeKey
+      );
+      const rate = await checkRateLimit(
+        `emerg-pickup-create:${admin.id}`,
+        15,
+        10 * 60_000
+      );
+      if (!rate.allowed) {
+        return {
+          status: 429,
+          body: {
+            success: false,
+            error: {
+              code: "RATE_LIMIT_EXCEEDED",
+              message: "Too many emergency pickup override requests.",
+            },
+          },
+        };
+      }
+      const parsed = createEmergencyPickupRequestSchema.parse(req.body);
+      const created = await createEmergencyPickupRequest({
+        bookingId: req.segments[1]!,
+        centerId: parsed.centerId,
+        childId: parsed.childId,
+        pickupPersonName: parsed.pickupPersonName,
+        pickupPersonRelationship: parsed.pickupPersonRelationship,
+        verificationMethod: parsed.verificationMethod,
+        identityDocumentVerified: parsed.identityDocumentVerified,
+        identityVerificationNotes: parsed.identityVerificationNotes,
+        reason: parsed.reason,
+        expiresInMinutes: parsed.expiresInMinutes,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message:
+            "Emergency pickup request created (PENDING_SECOND_APPROVAL). Independent second-administrator approval is required before release.",
+          data: created,
+        },
+      };
+    }
+
+    if (routeKey === "GET /diagnostics/permissions-report") {
+      await requireAdminPermission(admin, "audit:read", req, routeKey);
+      const report = await inspectAdminPermissionsImpactReport();
+      return { status: 200, body: { success: true, data: report } };
+    }
+
+    // ==========================================
     // 6. Booking Oversight & Phase 3 / 3.1 Transactional Booking Endpoints
     // ==========================================
 
@@ -1945,6 +2136,35 @@ export async function dispatchAdminApiRequest(
           message: result.dryRun
             ? "Dry-run historical booking reconciliation plan generated (no database rows modified)."
             : "Controlled historical booking reconciliation completed.",
+          data: result,
+        },
+      };
+    }
+
+    if (routeKey === "GET /bookings/maintenance/status") {
+      await requireAdminPermission(admin, "bookings:read", req, routeKey);
+      const telemetry = await getScheduledMaintenanceStatus();
+      return { status: 200, body: { success: true, data: telemetry } };
+    }
+
+    if (routeKey === "POST /bookings/maintenance/run") {
+      await requireAdminPermission(admin, "bookings:manage", req, routeKey);
+      const parsed = runMaintenanceCycleSchema.parse(req.body ?? {});
+      const result = await runScheduledMaintenanceCycle({
+        triggerSource: "ADMIN_MANUAL",
+        outboxBatchSize: parsed.outboxBatchSize,
+        holdBatchSize: parsed.holdBatchSize,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 200,
+        body: {
+          success: true,
+          message: result.skippedOverlappingRun
+            ? "Skipped because another maintenance worker lease is active."
+            : `Maintenance cycle completed (outbox delivered=${result.outbox.delivered}, holds expired=${result.holds.expiredHoldsCleaned}).`,
           data: result,
         },
       };
@@ -2587,7 +2807,10 @@ export function mapAdminApiError(error: unknown): UnifiedApiResponse {
     };
   }
 
-  if (error instanceof AdminMailDeliveryError) {
+  if (
+    error instanceof AdminMailDeliveryError ||
+    error instanceof GuardianMailDeliveryError
+  ) {
     return {
       status: error.statusCode,
       body: {
