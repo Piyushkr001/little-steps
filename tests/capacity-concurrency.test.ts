@@ -866,7 +866,7 @@ async function runCapacityConcurrencyPgSuite() {
     assert.equal(lockedPickupRow?.guardianChallengeAttempts, 5);
     assert.ok(lockedPickupRow?.guardianChallengeLockedAt);
 
-    // Even the correct OTP MUST now be blocked with 423 LOCKED
+    // Even the correct OTP MUST now be blocked with 429 GUARDIAN_CHALLENGE_LOCKED
     await assert.rejects(
       () =>
         confirmPickupAuthorizationByGuardian({
@@ -875,7 +875,10 @@ async function runCapacityConcurrencyPgSuite() {
           guardianVerificationCode: lockChallenge.verificationCode,
           ipAddress: "127.0.0.2",
         }),
-      (err: unknown) => (err as { statusCode?: number }).statusCode === 423
+      (err: unknown) =>
+        (err as { code?: string; statusCode?: number }).code ===
+          "GUARDIAN_CHALLENGE_LOCKED" &&
+        (err as { statusCode?: number }).statusCode === 429
     );
 
     // Scenario K (Phase 3.2): Real PG Two-Person Emergency Pickup DB CHECK Constraint & Concurrent Single-Use Checkout
@@ -1083,11 +1086,15 @@ async function runCapacityConcurrencyPgSuite() {
     const [recon1, recon2] = await Promise.all([
       executeHistoricalBookingReconciliation({
         dryRun: false,
+        confirmOperatorAuthorization: true,
+        bookingIds: [legacyBk!.id],
         reason: "Concurrent PG-L reconciliation worker 1",
         admin,
       }),
       executeHistoricalBookingReconciliation({
         dryRun: false,
+        confirmOperatorAuthorization: true,
+        bookingIds: [legacyBk!.id],
         reason: "Concurrent PG-L reconciliation worker 2",
         admin: admin2,
       }),
