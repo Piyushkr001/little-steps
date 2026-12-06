@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, lte, ne, or } from "drizzle-orm";
 import { db, type DbClientOrTx } from "../../config/db";
 import { bookingNotificationOutbox } from "../../config/schema";
 import { sanitizeErrorForServerLog } from "../config/runtime-config";
@@ -124,7 +124,11 @@ export function setBookingEmailInterceptorForTests(
  * - NEVER throws or turns an already-committed booking/checkout into an apparent API failure.
  */
 export async function flushBookingNotificationOutbox(
-  outboxIds: string[]
+  outboxIds: string[],
+  options?: {
+    workerId?: string;
+    now?: Date;
+  }
 ): Promise<{
   delivered: number;
   failed: number;
@@ -134,10 +138,18 @@ export async function flushBookingNotificationOutbox(
   const validIds = outboxIds.filter(Boolean);
   if (validIds.length === 0) return { delivered: 0, failed: 0 };
 
+  // Bind every post-commit flush to a unique worker identity so error recovery can
+  // only release THIS worker's own lease (or legitimately expired/unclaimed rows),
+  // never another concurrent worker's active PROCESSING lease.
+  const flushWorkerId =
+    options?.workerId ?? `post-commit-${crypto.randomUUID().slice(0, 8)}`;
+
   try {
     const result = await processNotificationOutboxBatch({
       outboxIds: validIds,
       batchSize: validIds.length,
+      workerId: flushWorkerId,
+      now: options?.now,
     });
 
     return {
@@ -148,12 +160,17 @@ export async function flushBookingNotificationOutbox(
     const safeError = sanitizeErrorForServerLog(err).slice(0, 500);
     console.error("[Post-Commit Notification Outbox Dispatch Error]", {
       outboxCount: validIds.length,
+      workerId: flushWorkerId,
       error: safeError,
     });
 
-    // Best-effort recovery: release any active worker lease and ensure items remain retryable
+    // Concurrency-safe conditional recovery:
+    // - Never clears another worker's valid active PROCESSING lease (`leaseExpiresAt > now`).
+    // - Never revives DELIVERED or PERMANENTLY_FAILED items, and preserves `attempts < maxAttempts`.
+    // - Only recovers rows that are unclaimed (PENDING/RETRY_SCHEDULED/FAILED), owned by THIS
+    //   failed flush worker (`claimedByWorkerId = flushWorkerId`), or whose lease has expired.
     try {
-      const now = new Date();
+      const now = options?.now ?? new Date();
       const nextRetry = new Date(now.getTime() + 30_000);
       await db
         .update(bookingNotificationOutbox)
@@ -169,11 +186,32 @@ export async function flushBookingNotificationOutbox(
         .where(
           and(
             inArray(bookingNotificationOutbox.id, validIds),
-            ne(bookingNotificationOutbox.status, "DELIVERED")
+            ne(bookingNotificationOutbox.status, "DELIVERED"),
+            ne(bookingNotificationOutbox.status, "PERMANENTLY_FAILED"),
+            lt(
+              bookingNotificationOutbox.attempts,
+              bookingNotificationOutbox.maxAttempts
+            ),
+            or(
+              inArray(bookingNotificationOutbox.status, [
+                "PENDING",
+                "RETRY_SCHEDULED",
+                "FAILED",
+              ]),
+              and(
+                eq(bookingNotificationOutbox.status, "PROCESSING"),
+                or(
+                  eq(bookingNotificationOutbox.claimedByWorkerId, flushWorkerId),
+                  lte(bookingNotificationOutbox.leaseExpiresAt, now),
+                  isNull(bookingNotificationOutbox.leaseExpiresAt)
+                )
+              )
+            )
           )
         );
     } catch (innerErr) {
       console.error("[Post-Commit Outbox Lease Recovery Warning]", {
+        workerId: flushWorkerId,
         error: sanitizeErrorForServerLog(innerErr).slice(0, 300),
       });
     }

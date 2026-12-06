@@ -66,6 +66,8 @@ function mapGuardianApiError(err: unknown): NextResponse {
 export async function GET(request: NextRequest) {
   const ip = extractTrustedClientIp({
     "cf-connecting-ip": request.headers.get("cf-connecting-ip") ?? undefined,
+    "x-vercel-forwarded-for":
+      request.headers.get("x-vercel-forwarded-for") ?? undefined,
     "x-real-ip": request.headers.get("x-real-ip") ?? undefined,
     "x-forwarded-for": request.headers.get("x-forwarded-for") ?? undefined,
   });
@@ -111,6 +113,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const ip = extractTrustedClientIp({
     "cf-connecting-ip": request.headers.get("cf-connecting-ip") ?? undefined,
+    "x-vercel-forwarded-for":
+      request.headers.get("x-vercel-forwarded-for") ?? undefined,
     "x-real-ip": request.headers.get("x-real-ip") ?? undefined,
     "x-forwarded-for": request.headers.get("x-forwarded-for") ?? undefined,
   });

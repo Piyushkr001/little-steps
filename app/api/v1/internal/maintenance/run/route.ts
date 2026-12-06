@@ -1,26 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
-import { sanitizeErrorForServerLog } from "@/server/config/runtime-config";
+import { sanitizeErrorForServerLog } from "../../../../../../server/config/runtime-config";
 import {
   checkRateLimit,
   extractTrustedClientIp,
-} from "@/server/middleware/rate-limit";
-import { AdminAuthError } from "@/server/services/admin-auth.service";
+} from "../../../../../../server/middleware/rate-limit";
+import { AdminAuthError } from "../../../../../../server/services/admin-auth.service";
 import {
   runScheduledMaintenanceCycle,
   verifyMaintenanceServiceSecret,
-} from "@/server/services/scheduled-maintenance.service";
+} from "../../../../../../server/services/scheduled-maintenance.service";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, private",
+};
 
 /**
- * Service-to-service authenticated maintenance endpoint compatible with external
- * schedulers (GitHub Actions scheduled workflow, Vercel Cron, Render/Railway Cron,
- * or systemd/Kubernetes CronJob).
+ * Service-to-service authenticated maintenance endpoint compatible with:
+ * - External schedulers sending `POST` with `Authorization: Bearer <CRON_MAINTENANCE_SECRET>`
+ *   or `x-maintenance-secret: <CRON_MAINTENANCE_SECRET>` (GitHub Actions, Upstash QStash,
+ *   Cloud Scheduler, Railway/Render Cron).
+ * - Vercel Cron Jobs sending `GET` with `Authorization: Bearer <CRON_SECRET>` (or
+ *   `CRON_MAINTENANCE_SECRET`).
  *
- * Requires `Authorization: Bearer <CRON_MAINTENANCE_SECRET>` or
- * `x-maintenance-secret: <CRON_MAINTENANCE_SECRET>`. Never allows public unauthenticated access.
+ * Both `GET` and `POST` enforce identical constant-time secret verification and rate
+ * limiting. Public/unauthenticated execution is strictly prohibited.
  */
-export async function POST(request: NextRequest) {
+async function executeAuthenticatedMaintenanceRequest(
+  request: NextRequest
+): Promise<NextResponse> {
   const ip = extractTrustedClientIp({
     "cf-connecting-ip": request.headers.get("cf-connecting-ip") ?? undefined,
+    "x-vercel-forwarded-for":
+      request.headers.get("x-vercel-forwarded-for") ?? undefined,
     "x-real-ip": request.headers.get("x-real-ip") ?? undefined,
     "x-forwarded-for": request.headers.get("x-forwarded-for") ?? undefined,
   });
@@ -35,7 +46,7 @@ export async function POST(request: NextRequest) {
           message: "Too many maintenance trigger requests.",
         },
       },
-      { status: 429 }
+      { status: 429, headers: NO_STORE_HEADERS }
     );
   }
 
@@ -51,6 +62,18 @@ export async function POST(request: NextRequest) {
       userAgent: request.headers.get("user-agent") ?? undefined,
     });
 
+    if (result.partialFailure) {
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            "Scheduled maintenance completed with partial subtask failures; remaining subtasks will retry on next run.",
+          data: result,
+        },
+        { status: 500, headers: NO_STORE_HEADERS }
+      );
+    }
+
     return NextResponse.json(
       {
         success: true,
@@ -59,7 +82,7 @@ export async function POST(request: NextRequest) {
           : "Scheduled maintenance cycle completed.",
         data: result,
       },
-      { status: 200 }
+      { status: 200, headers: NO_STORE_HEADERS }
     );
   } catch (err) {
     if (err instanceof AdminAuthError) {
@@ -71,7 +94,7 @@ export async function POST(request: NextRequest) {
             message: err.message,
           },
         },
-        { status: err.statusCode }
+        { status: err.statusCode, headers: NO_STORE_HEADERS }
       );
     }
 
@@ -87,7 +110,15 @@ export async function POST(request: NextRequest) {
           message: "Scheduled maintenance execution failed.",
         },
       },
-      { status: 500 }
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
+}
+
+export async function POST(request: NextRequest) {
+  return executeAuthenticatedMaintenanceRequest(request);
+}
+
+export async function GET(request: NextRequest) {
+  return executeAuthenticatedMaintenanceRequest(request);
 }

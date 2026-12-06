@@ -226,11 +226,33 @@ export function validateRuntimeConfiguration(
   } else {
     try {
       const parsedAppUrl = new URL(appUrl);
-      if (isProd && parsedAppUrl.protocol !== "https:") {
+      if (parsedAppUrl.username || parsedAppUrl.password) {
+        checks.push({
+          category: "appUrl",
+          status: "ERROR",
+          summary: "NEXT_PUBLIC_APP_URL must not contain embedded credentials.",
+        });
+      } else if (
+        parsedAppUrl.protocol !== "https:" &&
+        parsedAppUrl.protocol !== "http:"
+      ) {
+        checks.push({
+          category: "appUrl",
+          status: "ERROR",
+          summary: "NEXT_PUBLIC_APP_URL must use http:// or https://.",
+        });
+      } else if (isProd && parsedAppUrl.protocol !== "https:") {
         checks.push({
           category: "appUrl",
           status: "ERROR",
           summary: "Production NEXT_PUBLIC_APP_URL must use HTTPS.",
+        });
+      } else if (isProd && isLoopbackOrLocalHostname(parsedAppUrl.hostname)) {
+        checks.push({
+          category: "appUrl",
+          status: "ERROR",
+          summary:
+            "Production NEXT_PUBLIC_APP_URL cannot use localhost or loopback addresses.",
         });
       } else {
         checks.push({
@@ -276,23 +298,111 @@ export function validateRuntimeConfiguration(
   };
 }
 
+export class PublicAppOriginError extends Error {
+  public readonly code: string;
+  public readonly statusCode = 503;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "PublicAppOriginError";
+    this.code = code;
+  }
+}
+
+export function isLoopbackOrLocalHostname(hostname: string): boolean {
+  const normalized = hostname
+    .replace(/^\[|\]$/g, "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, "");
+
+  if (!normalized) return true;
+  if (
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized === "0.0.0.0" ||
+    normalized === "::1" ||
+    normalized === "::" ||
+    normalized === "0:0:0:0:0:0:0:1" ||
+    normalized === "0:0:0:0:0:0:0:0" ||
+    normalized.startsWith("::ffff:127.") ||
+    normalized === "::ffff:7f00:1"
+  ) {
+    return true;
+  }
+
+  return /^127(?:\.\d{1,3}){3}$/.test(normalized);
+}
+
 /**
  * Resolves the configured public application origin (`NEXT_PUBLIC_APP_URL`)
  * without a trailing slash.
+ *
+ * Production security policy:
+ * - Requires a configured, syntactically valid `https://` origin.
+ * - Rejects missing, malformed, HTTP, credential-bearing, localhost, and loopback URLs.
+ * - Never silently falls back to `http://localhost:3000` in production.
+ *
+ * Non-production development/test path:
+ * - Validates configured `http://` or `https://` origins (throws if malformed).
+ * - Uses `http://localhost:3000` only when `NEXT_PUBLIC_APP_URL` is explicitly unset.
  */
 export function resolvePublicAppOrigin(
   env: NodeJS.ProcessEnv = process.env
 ): string {
-  const raw = env.NEXT_PUBLIC_APP_URL?.trim();
-  if (raw) {
-    try {
-      const parsed = new URL(raw);
-      return parsed.origin;
-    } catch {
-      // Fall through to safe localhost default in non-production
+  const isProd = env.NODE_ENV === "production";
+  const raw = env.NEXT_PUBLIC_APP_URL?.trim() ?? "";
+
+  if (!raw) {
+    if (isProd) {
+      throw new PublicAppOriginError(
+        "PUBLIC_APP_URL_MISSING",
+        "Production NEXT_PUBLIC_APP_URL is required to generate secure guardian verification links."
+      );
+    }
+    return "http://localhost:3000";
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new PublicAppOriginError(
+      "PUBLIC_APP_URL_INVALID",
+      "Configured NEXT_PUBLIC_APP_URL is not a valid URL."
+    );
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new PublicAppOriginError(
+      "PUBLIC_APP_URL_INVALID",
+      "Configured NEXT_PUBLIC_APP_URL must not include credentials."
+    );
+  }
+
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new PublicAppOriginError(
+      "PUBLIC_APP_URL_INVALID",
+      "Configured NEXT_PUBLIC_APP_URL must use http:// or https://."
+    );
+  }
+
+  if (isProd) {
+    if (parsed.protocol !== "https:") {
+      throw new PublicAppOriginError(
+        "PUBLIC_APP_URL_HTTPS_REQUIRED",
+        "Production NEXT_PUBLIC_APP_URL must use HTTPS."
+      );
+    }
+    if (isLoopbackOrLocalHostname(parsed.hostname)) {
+      throw new PublicAppOriginError(
+        "PUBLIC_APP_URL_LOOPBACK_FORBIDDEN",
+        "Production NEXT_PUBLIC_APP_URL cannot reference localhost or loopback origins."
+      );
     }
   }
-  return "http://localhost:3000";
+
+  return parsed.origin;
 }
 
 /**

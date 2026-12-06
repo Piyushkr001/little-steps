@@ -98,19 +98,31 @@ export function hashRateLimitKey(scope: string, identifier: string): string {
   return `ratelimit:${scope}:${digest}`;
 }
 
+export function getConfiguredRateLimitBackend(
+  env: Partial<NodeJS.ProcessEnv> = process.env
+): "redis" | "database" {
+  return Boolean(
+    env.UPSTASH_REDIS_REST_URL?.trim() && env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  )
+    ? "redis"
+    : "database";
+}
+
 /**
  * Extracts a validated client IP address using trusted proxy configuration.
- * Only honors forwarded headers (`cf-connecting-ip`, `x-real-ip`, `x-forwarded-for`)
- * when running behind a trusted reverse proxy (`TRUST_PROXY=true`, `VERCEL=1`, or Cloudflare).
+ * - Behind Cloudflare (`CF_PAGES`): trusts `cf-connecting-ip`, then `x-real-ip`, `x-forwarded-for`.
+ * - Behind Vercel (`VERCEL=1`): trusts `x-vercel-forwarded-for`, `x-real-ip`, `x-forwarded-for`
+ *   (ignores client-spoofable `cf-connecting-ip` unless Cloudflare or `TRUST_PROXY=true` is explicitly active).
+ * - Behind an explicit trusted reverse proxy (`TRUST_PROXY=true`): trusts `cf-connecting-ip`, `x-real-ip`, `x-forwarded-for`.
+ * - Without trusted proxy flags: ignores all forwarded headers and returns validated `fallbackIp`.
  */
 export function extractTrustedClientIp(
   headers: Record<string, string | undefined>,
   fallbackIp = "127.0.0.1"
 ): string {
-  const trustProxy =
-    process.env.TRUST_PROXY === "true" ||
-    process.env.VERCEL === "1" ||
-    Boolean(process.env.CF_PAGES);
+  const isCloudflare = Boolean(process.env.CF_PAGES);
+  const isVercel = process.env.VERCEL === "1";
+  const isGenericTrustedProxy = process.env.TRUST_PROXY === "true";
 
   const normalizeCandidate = (raw?: string): string | null => {
     if (!raw) return null;
@@ -123,7 +135,25 @@ export function extractTrustedClientIp(
     return net.isIP(withoutPort) !== 0 ? withoutPort : null;
   };
 
-  if (trustProxy) {
+  if (isCloudflare) {
+    const cfIp = normalizeCandidate(headers["cf-connecting-ip"]);
+    if (cfIp) return cfIp;
+
+    const realIp = normalizeCandidate(headers["x-real-ip"]);
+    if (realIp) return realIp;
+
+    const forwardedIp = normalizeCandidate(headers["x-forwarded-for"]);
+    if (forwardedIp) return forwardedIp;
+  } else if (isVercel) {
+    const vercelIp = normalizeCandidate(headers["x-vercel-forwarded-for"]);
+    if (vercelIp) return vercelIp;
+
+    const realIp = normalizeCandidate(headers["x-real-ip"]);
+    if (realIp) return realIp;
+
+    const forwardedIp = normalizeCandidate(headers["x-forwarded-for"]);
+    if (forwardedIp) return forwardedIp;
+  } else if (isGenericTrustedProxy) {
     const cfIp = normalizeCandidate(headers["cf-connecting-ip"]);
     if (cfIp) return cfIp;
 
@@ -172,6 +202,7 @@ async function checkUpstashRedisRateLimit(
       hashedKey,
       String(windowMs),
     ]),
+    signal: AbortSignal.timeout(5_000),
   });
 
   if (!response.ok) {
@@ -179,10 +210,26 @@ async function checkUpstashRedisRateLimit(
   }
 
   const payload = (await response.json()) as {
-    result?: [number, number] | number[];
+    result?: unknown;
+    error?: unknown;
   };
-  const count = Number(payload?.result?.[0] ?? 1);
-  const rawPttl = Number(payload?.result?.[1] ?? windowMs);
+
+  if (!payload || typeof payload !== "object" || payload.error) {
+    throw new Error("Upstash Redis returned an error payload.");
+  }
+
+  if (!Array.isArray(payload.result) || payload.result.length < 2) {
+    throw new Error("Upstash Redis returned a malformed rate-limit result.");
+  }
+
+  const count = Number(payload.result[0]);
+  const rawPttl = Number(payload.result[1]);
+  if (!Number.isInteger(count) || count < 1 || !Number.isFinite(rawPttl)) {
+    throw new Error(
+      "Upstash Redis returned non-numeric rate-limit counter values."
+    );
+  }
+
   const pttl = rawPttl > 0 ? rawPttl : windowMs;
 
   if (count > maxRequests) {
@@ -321,10 +368,15 @@ export async function checkRateLimit(
     }
 
     const hasUpstash = Boolean(
-      process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
+      process.env.UPSTASH_REDIS_REST_URL?.trim() &&
+        process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
     );
 
     try {
+      if (forcedBackendForTests === "database") {
+        return await checkDatabaseRateLimit(hashedKey, maxRequests, windowMs);
+      }
+
       if (hasUpstash || forcedBackendForTests === "redis") {
         return await checkUpstashRedisRateLimit(
           hashedKey,
@@ -335,8 +387,14 @@ export async function checkRateLimit(
 
       return await checkDatabaseRateLimit(hashedKey, maxRequests, windowMs);
     } catch (error) {
+      const activeBackend =
+        forcedBackendForTests === "database"
+          ? "database"
+          : hasUpstash || forcedBackendForTests === "redis"
+            ? "redis"
+            : "database";
       console.error("[RateLimiter] Shared rate-limit backend error:", {
-        backend: hasUpstash ? "redis" : "database",
+        backend: activeBackend,
         errorType: error instanceof Error ? error.name : "UnknownError",
       });
 

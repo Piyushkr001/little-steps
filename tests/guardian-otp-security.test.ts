@@ -13,6 +13,11 @@ import {
   users,
 } from "../config/schema";
 import {
+  PublicAppOriginError,
+  resolvePublicAppOrigin,
+  validateRuntimeConfiguration,
+} from "../server/config/runtime-config";
+import {
   buildGuardianPickupVerificationEmailContent,
   GuardianMailDeliveryError,
   setGuardianVerificationMailInterceptorForTests,
@@ -516,6 +521,159 @@ async function runGuardianOtpSecuritySuite() {
         (err as { statusCode?: number }).statusCode === 409
     );
     console.log("    [PASS] Concurrent confirmation race (1 winner, 1 rejected) and single-use replay protection verified.");
+
+    console.log("G6. Testing Guardian Email Public Origin Security (Production HTTPS vs Localhost/HTTP/Missing/Invalid)...");
+    const origAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+    try {
+      // 1. Valid HTTPS production origin -> normalized without trailing slash
+      assert.equal(
+        resolvePublicAppOrigin({
+          NODE_ENV: "production",
+          NEXT_PUBLIC_APP_URL: "https://littlesteps.example.com/",
+        }),
+        "https://littlesteps.example.com"
+      );
+
+      // 2. Valid localhost development origin -> allowed in non-production
+      assert.equal(
+        resolvePublicAppOrigin({
+          NODE_ENV: "development",
+          NEXT_PUBLIC_APP_URL: "http://localhost:3000",
+        }),
+        "http://localhost:3000"
+      );
+      assert.equal(
+        resolvePublicAppOrigin({
+          NODE_ENV: "development",
+          NEXT_PUBLIC_APP_URL: "",
+        }),
+        "http://localhost:3000"
+      );
+
+      // 3. Missing production origin -> PUBLIC_APP_URL_MISSING
+      assert.throws(
+        () =>
+          resolvePublicAppOrigin({
+            NODE_ENV: "production",
+            NEXT_PUBLIC_APP_URL: "",
+          }),
+        (err: unknown) =>
+          err instanceof PublicAppOriginError &&
+          err.code === "PUBLIC_APP_URL_MISSING"
+      );
+
+      // 4. Malformed URL (e.g. missing protocol) -> PUBLIC_APP_URL_INVALID
+      assert.throws(
+        () =>
+          resolvePublicAppOrigin({
+            NODE_ENV: "production",
+            NEXT_PUBLIC_APP_URL: "little-steps.vercel.app",
+          }),
+        (err: unknown) =>
+          err instanceof PublicAppOriginError &&
+          err.code === "PUBLIC_APP_URL_INVALID"
+      );
+
+      // 5. HTTP production URL -> PUBLIC_APP_URL_HTTPS_REQUIRED
+      assert.throws(
+        () =>
+          resolvePublicAppOrigin({
+            NODE_ENV: "production",
+            NEXT_PUBLIC_APP_URL: "http://littlesteps.example.com",
+          }),
+        (err: unknown) =>
+          err instanceof PublicAppOriginError &&
+          err.code === "PUBLIC_APP_URL_HTTPS_REQUIRED"
+      );
+
+      // 6. Localhost & loopback production URLs -> PUBLIC_APP_URL_LOOPBACK_FORBIDDEN
+      for (const badLoopback of [
+        "https://localhost:3000",
+        "https://127.0.0.1:3000",
+        "https://[::1]:3000",
+        "https://0.0.0.0:3000",
+      ]) {
+        assert.throws(
+          () =>
+            resolvePublicAppOrigin({
+              NODE_ENV: "production",
+              NEXT_PUBLIC_APP_URL: badLoopback,
+            }),
+          (err: unknown) =>
+            err instanceof PublicAppOriginError &&
+            err.code === "PUBLIC_APP_URL_LOOPBACK_FORBIDDEN"
+        );
+      }
+
+      // 7. validateRuntimeConfiguration flags production localhost as ERROR
+      const prodLocalReport = validateRuntimeConfiguration({
+        NODE_ENV: "production",
+        NEXT_PUBLIC_APP_URL: "https://localhost:3000",
+      });
+      assert.equal(
+        prodLocalReport.checks.find((c) => c.category === "appUrl")?.status,
+        "ERROR"
+      );
+
+      // 8. End-to-end guardian pickup dispatch in production with invalid/localhost origin MUST NOT
+      //    send an email or activate authorization — leaves record PENDING_GUARDIAN + FAILED!
+      resetAllRateLimitsForTests();
+      let dispatchedDuringBadOrigin = 0;
+      setGuardianVerificationMailInterceptorForTests(async () => {
+        dispatchedDuringBadOrigin++;
+      });
+      setPickupChallengeInterceptorForTests(null);
+
+      // Malformed origin fails even in non-production without silently substituting localhost!
+      process.env.NEXT_PUBLIC_APP_URL = "not-a-valid-url";
+      const badOriginRes = await createChildPickupAuthorization({
+        childId: childVerified!.id,
+        centerId: center!.id,
+        pickupPersonName: "Invalid Origin Delegate",
+        relationship: "Aunt",
+        verificationMethod: "GOVERNMENT_ID",
+        admin,
+      });
+      assert.equal(badOriginRes.otpDispatched, false);
+      assert.equal(badOriginRes.deliveryStatus, "FAILED");
+      assert.equal(badOriginRes.pickup.authorizationStatus, "PENDING_GUARDIAN");
+      assert.equal(dispatchedDuringBadOrigin, 0);
+
+      // Unsupported scheme and credential-bearing URLs also fail closed without sending email or activating pickup!
+      for (const unsafeUrl of [
+        "javascript:alert(1)",
+        "https://user:pass@evil.example.com",
+      ]) {
+        process.env.NEXT_PUBLIC_APP_URL = unsafeUrl;
+        const unsafeRes = await createChildPickupAuthorization({
+          childId: childVerified!.id,
+          centerId: center!.id,
+          pickupPersonName: "Unsafe Origin Delegate",
+          relationship: "Uncle",
+          verificationMethod: "GOVERNMENT_ID",
+          admin,
+        });
+        assert.equal(unsafeRes.otpDispatched, false);
+        assert.equal(unsafeRes.deliveryStatus, "FAILED");
+        assert.equal(
+          unsafeRes.pickup.authorizationStatus,
+          "PENDING_GUARDIAN"
+        );
+      }
+      assert.equal(dispatchedDuringBadOrigin, 0);
+      console.log("    [PASS] Production HTTPS origin validation, loopback/HTTP/missing/invalid rejection, and zero-activation on failure verified.");
+    } finally {
+      if (origAppUrl === undefined) {
+        delete process.env.NEXT_PUBLIC_APP_URL;
+      } else {
+        process.env.NEXT_PUBLIC_APP_URL = origAppUrl;
+      }
+      if (origNodeEnv === undefined) {
+        delete mutableEnv.NODE_ENV;
+      } else {
+        mutableEnv.NODE_ENV = origNodeEnv;
+      }
+    }
 
     console.log("==================================================================");
     console.log("ALL PHASE 3.2 GUARDIAN OTP DELIVERY & SECURITY TESTS PASSED!");

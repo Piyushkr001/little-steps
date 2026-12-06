@@ -1,4 +1,4 @@
-import { desc, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { db } from "../../config/db";
 import {
   adminAuditLogs,
@@ -12,78 +12,105 @@ import {
   verificationDocuments,
 } from "../../config/schema";
 import type {
+  BookingStatus,
   DashboardActivity,
   DashboardAnalytics,
   DashboardStats,
+  IncidentSeverity,
+  IncidentStatus,
+  VerificationStatus,
 } from "../../lib/admin/types";
 
+const DASHBOARD_BOOKING_STATUSES: readonly BookingStatus[] = [
+  "REQUESTED",
+  "CONFIRMED",
+  "CHECKED_IN",
+  "COMPLETED",
+  "CANCELLED",
+  "REJECTED",
+  "EXPIRED",
+  "NO_SHOW",
+] as const;
+
+function clampLimit(value: number | undefined, fallback: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(1, Math.floor(value)));
+}
+
+/**
+ * Computes headline dashboard statistics using single-row PostgreSQL SQL
+ * `COUNT(*)` and `COUNT(*) FILTER (WHERE ...)` aggregates without loading
+ * full tables into application memory.
+ */
 export async function getAdminDashboardStats(): Promise<DashboardStats> {
   const [
-    allUsers,
-    allProviders,
-    allCenters,
-    allBookings,
-    allVerifications,
-    allIncidents,
+    userAggRows,
+    providerAggRows,
+    centerAggRows,
+    bookingAggRows,
+    verificationAggRows,
+    incidentAggRows,
   ] = await Promise.all([
-    db.select({ id: users.id, role: users.role }).from(users),
     db
       .select({
-        id: providers.id,
-        subscriptionActive: providers.subscriptionActive,
+        totalUsers: sql<number>`count(*)::int`,
+        totalParents: sql<number>`count(*) filter (where ${users.role} = 'PARENT')::int`,
+      })
+      .from(users),
+    db
+      .select({
+        totalProviders: sql<number>`count(*)::int`,
+        activeSubscriptions: sql<number>`count(*) filter (where ${providers.subscriptionActive} = true)::int`,
       })
       .from(providers),
-    db.select({ id: centers.id }).from(centers),
-    db.select({ id: bookings.id }).from(bookings),
     db
       .select({
-        id: providerVerifications.id,
-        status: providerVerifications.status,
+        totalCenters: sql<number>`count(*)::int`,
+      })
+      .from(centers),
+    db
+      .select({
+        totalBookings: sql<number>`count(*)::int`,
+      })
+      .from(bookings),
+    db
+      .select({
+        pendingVerifications: sql<number>`count(*) filter (where ${providerVerifications.status} in ('PENDING', 'UNDER_REVIEW'))::int`,
       })
       .from(providerVerifications),
     db
-      .select({ id: safetyIncidents.id, status: safetyIncidents.status })
+      .select({
+        openIncidents: sql<number>`count(*) filter (where ${safetyIncidents.status} not in ('RESOLVED', 'CLOSED'))::int`,
+      })
       .from(safetyIncidents),
   ]);
 
-  const totalUsers = allUsers.length;
-  const totalParents = allUsers.filter((u) => u.role === "PARENT").length;
-  const totalProviders = allProviders.length;
-  const totalCenters = allCenters.length;
-  const totalBookings = allBookings.length;
-  const pendingVerifications = allVerifications.filter(
-    (v) => v.status === "PENDING" || v.status === "UNDER_REVIEW"
-  ).length;
-  const openIncidents = allIncidents.filter(
-    (i) => i.status !== "RESOLVED" && i.status !== "CLOSED"
-  ).length;
-  const activeSubscriptions = allProviders.filter(
-    (p) => p.subscriptionActive
-  ).length;
-
   return {
-    totalUsers,
-    totalParents,
-    totalProviders,
-    totalCenters,
-    totalBookings,
-    pendingVerifications,
-    openIncidents,
-    activeSubscriptions,
+    totalUsers: Number(userAggRows[0]?.totalUsers ?? 0),
+    totalParents: Number(userAggRows[0]?.totalParents ?? 0),
+    totalProviders: Number(providerAggRows[0]?.totalProviders ?? 0),
+    totalCenters: Number(centerAggRows[0]?.totalCenters ?? 0),
+    totalBookings: Number(bookingAggRows[0]?.totalBookings ?? 0),
+    pendingVerifications: Number(
+      verificationAggRows[0]?.pendingVerifications ?? 0
+    ),
+    openIncidents: Number(incidentAggRows[0]?.openIncidents ?? 0),
+    activeSubscriptions: Number(providerAggRows[0]?.activeSubscriptions ?? 0),
   };
 }
 
-export async function getAdminDashboardAnalytics(): Promise<DashboardAnalytics> {
+/**
+ * Computes 6-month platform analytics using PostgreSQL `date_trunc` / `GROUP BY`
+ * aggregates, `COUNT(*) FILTER`, and bounded center utilization projections.
+ */
+export async function getAdminDashboardAnalytics(options?: {
+  now?: Date;
+  centerLimit?: number;
+}): Promise<DashboardAnalytics> {
+  const now = options?.now ?? new Date();
+  const centerLimit = clampLimit(options?.centerLimit, 50, 100);
 
-  const [allUsers, allProviders, allCenters, allBookings] = await Promise.all([
-    db.select().from(users),
-    db.select().from(providers),
-    db.select().from(centers),
-    db.select().from(bookings),
-  ]);
-
-  // Build 6-month window from real createdAt timestamps
-  const now = new Date();
+  // Build deterministic 6-month UTC calendar window
   const monthBuckets: Array<{
     key: string;
     label: string;
@@ -92,74 +119,168 @@ export async function getAdminDashboardAnalytics(): Promise<DashboardAnalytics> 
   }> = [];
 
   for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const next = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-    const label = d.toLocaleString("en-US", { month: "short" });
-    monthBuckets.push({
-      key: `${d.getFullYear()}-${d.getMonth()}`,
-      label,
-      start: d,
-      end: next,
+    const start = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1, 0, 0, 0, 0)
+    );
+    const end = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i + 1, 1, 0, 0, 0, 0)
+    );
+    const key = `${start.getUTCFullYear()}-${String(start.getUTCMonth() + 1).padStart(2, "0")}`;
+    const label = start.toLocaleString("en-US", {
+      month: "short",
+      timeZone: "UTC",
     });
+    monthBuckets.push({ key, label, start, end });
   }
 
-  const monthlyActivity = monthBuckets.map((bucket) => {
-    const userRegistrations = allUsers.filter(
-      (u) => u.createdAt >= bucket.start && u.createdAt < bucket.end
-    ).length;
-    const providerOnboarding = allProviders.filter(
-      (p) => p.createdAt >= bucket.start && p.createdAt < bucket.end
-    ).length;
-    const monthBookings = allBookings.filter(
-      (b) => b.createdAt >= bucket.start && b.createdAt < bucket.end
-    ).length;
-    const activeCenters = allCenters.filter(
-      (c) => c.createdAt < bucket.end && c.listingStatus === "ACTIVE"
-    ).length;
+  const windowStart = monthBuckets[0]!.start;
+  const windowEnd = monthBuckets[monthBuckets.length - 1]!.end;
 
+  const userMonthExpr = sql<string>`to_char(date_trunc('month', ${users.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
+  const providerMonthExpr = sql<string>`to_char(date_trunc('month', ${providers.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
+  const bookingMonthExpr = sql<string>`to_char(date_trunc('month', ${bookings.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
+  const centerMonthExpr = sql<string>`to_char(date_trunc('month', ${centers.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
+
+  const [
+    userMonthlyRows,
+    providerMonthlyRows,
+    bookingMonthlyRows,
+    activeCentersBaselineRows,
+    activeCentersMonthlyRows,
+    bookingStatusRows,
+    providerRateRows,
+    centerUtilRows,
+  ] = await Promise.all([
+    db
+      .select({
+        monthKey: userMonthExpr,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(users)
+      .where(and(gte(users.createdAt, windowStart), lt(users.createdAt, windowEnd)))
+      .groupBy(userMonthExpr),
+    db
+      .select({
+        monthKey: providerMonthExpr,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(providers)
+      .where(
+        and(
+          gte(providers.createdAt, windowStart),
+          lt(providers.createdAt, windowEnd)
+        )
+      )
+      .groupBy(providerMonthExpr),
+    db
+      .select({
+        monthKey: bookingMonthExpr,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(bookings)
+      .where(
+        and(
+          gte(bookings.createdAt, windowStart),
+          lt(bookings.createdAt, windowEnd)
+        )
+      )
+      .groupBy(bookingMonthExpr),
+    db
+      .select({
+        count: sql<number>`count(*)::int`,
+      })
+      .from(centers)
+      .where(
+        and(
+          eq(centers.listingStatus, "ACTIVE"),
+          lt(centers.createdAt, windowStart)
+        )
+      ),
+    db
+      .select({
+        monthKey: centerMonthExpr,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(centers)
+      .where(
+        and(
+          eq(centers.listingStatus, "ACTIVE"),
+          gte(centers.createdAt, windowStart),
+          lt(centers.createdAt, windowEnd)
+        )
+      )
+      .groupBy(centerMonthExpr),
+    db
+      .select({
+        status: bookings.status,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(bookings)
+      .groupBy(bookings.status),
+    db
+      .select({
+        total: sql<number>`count(*)::int`,
+        approved: sql<number>`count(*) filter (where ${providers.verificationStatus} = 'APPROVED')::int`,
+        pending: sql<number>`count(*) filter (where ${providers.verificationStatus} = 'PENDING')::int`,
+        underReview: sql<number>`count(*) filter (where ${providers.verificationStatus} = 'UNDER_REVIEW')::int`,
+        rejected: sql<number>`count(*) filter (where ${providers.verificationStatus} = 'REJECTED')::int`,
+        suspended: sql<number>`count(*) filter (where ${providers.verificationStatus} = 'SUSPENDED')::int`,
+      })
+      .from(providers),
+    db
+      .select({
+        name: centers.name,
+        city: centers.city,
+        approvedCapacity: centers.approvedCapacity,
+        currentOccupancy: centers.currentOccupancy,
+      })
+      .from(centers)
+      .orderBy(desc(centers.currentOccupancy), asc(centers.name))
+      .limit(centerLimit),
+  ]);
+
+  const userMonthlyMap = new Map(
+    userMonthlyRows.map((r) => [r.monthKey, Number(r.count ?? 0)])
+  );
+  const providerMonthlyMap = new Map(
+    providerMonthlyRows.map((r) => [r.monthKey, Number(r.count ?? 0)])
+  );
+  const bookingMonthlyMap = new Map(
+    bookingMonthlyRows.map((r) => [r.monthKey, Number(r.count ?? 0)])
+  );
+  const activeCenterMonthlyMap = new Map(
+    activeCentersMonthlyRows.map((r) => [r.monthKey, Number(r.count ?? 0)])
+  );
+
+  let cumulativeActiveCenters = Number(activeCentersBaselineRows[0]?.count ?? 0);
+  const monthlyActivity = monthBuckets.map((bucket) => {
+    cumulativeActiveCenters += activeCenterMonthlyMap.get(bucket.key) ?? 0;
     return {
       month: bucket.label,
-      userRegistrations,
-      providerOnboarding,
-      bookings: monthBookings,
-      activeCenters,
+      userRegistrations: userMonthlyMap.get(bucket.key) ?? 0,
+      providerOnboarding: providerMonthlyMap.get(bucket.key) ?? 0,
+      bookings: bookingMonthlyMap.get(bucket.key) ?? 0,
+      activeCenters: cumulativeActiveCenters,
     };
   });
 
-  const statuses = [
-    "REQUESTED",
-    "CONFIRMED",
-    "CHECKED_IN",
-    "COMPLETED",
-    "CANCELLED",
-    "REJECTED",
-    "EXPIRED",
-    "NO_SHOW",
-  ] as const;
-
-  const bookingTrendsByStatus = statuses.map((status) => ({
+  const bookingStatusMap = new Map(
+    bookingStatusRows.map((r) => [r.status, Number(r.count ?? 0)])
+  );
+  const bookingTrendsByStatus = DASHBOARD_BOOKING_STATUSES.map((status) => ({
     status,
-    count: allBookings.filter((b) => b.status === status).length,
+    count: bookingStatusMap.get(status) ?? 0,
   }));
 
-  const approved = allProviders.filter(
-    (p) => p.verificationStatus === "APPROVED"
-  ).length;
-  const pending = allProviders.filter(
-    (p) => p.verificationStatus === "PENDING"
-  ).length;
-  const underReview = allProviders.filter(
-    (p) => p.verificationStatus === "UNDER_REVIEW"
-  ).length;
-  const rejected = allProviders.filter(
-    (p) => p.verificationStatus === "REJECTED"
-  ).length;
-  const suspended = allProviders.filter(
-    (p) => p.verificationStatus === "SUSPENDED"
-  ).length;
-  const totalReviewedOrPending = allProviders.length || 1;
+  const rateRow = providerRateRows[0];
+  const approved = Number(rateRow?.approved ?? 0);
+  const pending = Number(rateRow?.pending ?? 0);
+  const underReview = Number(rateRow?.underReview ?? 0);
+  const rejected = Number(rateRow?.rejected ?? 0);
+  const suspended = Number(rateRow?.suspended ?? 0);
+  const totalProviders = Number(rateRow?.total ?? 0);
 
-  const centerCapacityUtilization = allCenters.map((c) => ({
+  const centerCapacityUtilization = centerUtilRows.map((c) => ({
     centerName: c.name,
     city: c.city,
     approvedCapacity: c.approvedCapacity,
@@ -179,13 +300,23 @@ export async function getAdminDashboardAnalytics(): Promise<DashboardAnalytics> 
       underReview,
       rejected,
       suspended,
-      approvalRatePercent: Math.round((approved / totalReviewedOrPending) * 100),
+      approvalRatePercent:
+        totalProviders > 0 ? Math.round((approved / totalProviders) * 100) : 0,
     },
     centerCapacityUtilization,
   };
 }
 
-export async function getAdminDashboardActivity(): Promise<
+/**
+ * Fetches bounded recent dashboard activity with minimal explicit column
+ * projections and targeted indexed `IN (...)` lookups instead of scanning
+ * full user, provider, centre, or document tables.
+ */
+export async function getAdminDashboardActivity(options?: {
+  limit?: number;
+  auditLimit?: number;
+  notificationLimit?: number;
+}): Promise<
   DashboardActivity & {
     notifications: Array<{
       id: string;
@@ -197,58 +328,167 @@ export async function getAdminDashboardActivity(): Promise<
     }>;
   }
 > {
+  const limit = clampLimit(options?.limit, 6, 25);
+  const auditLimit = clampLimit(options?.auditLimit, 8, 50);
+  const notificationLimit = clampLimit(options?.notificationLimit, 8, 50);
 
   const [
     recentProvidersRows,
     verificationsRows,
-    docsRows,
     recentBookingsRows,
     recentIncidentsRows,
     auditRows,
     notificationRows,
-    allUsers,
-    allProviders,
-    allCenters,
   ] = await Promise.all([
-    db.select().from(providers).orderBy(desc(providers.createdAt)).limit(6),
     db
-      .select()
+      .select({
+        id: providers.id,
+        organizationName: providers.organizationName,
+        city: providers.city,
+        state: providers.state,
+        verificationStatus: providers.verificationStatus,
+        createdAt: providers.createdAt,
+      })
+      .from(providers)
+      .orderBy(desc(providers.createdAt))
+      .limit(limit),
+    db
+      .select({
+        id: providerVerifications.id,
+        providerId: providerVerifications.providerId,
+        status: providerVerifications.status,
+        submittedAt: providerVerifications.submittedAt,
+      })
       .from(providerVerifications)
       .where(
         inArray(providerVerifications.status, ["PENDING", "UNDER_REVIEW"])
       )
       .orderBy(desc(providerVerifications.submittedAt))
-      .limit(6),
+      .limit(limit),
     db
       .select({
-        id: verificationDocuments.id,
-        providerId: verificationDocuments.providerId,
+        id: bookings.id,
+        bookingReference: bookings.bookingReference,
+        centerId: bookings.centerId,
+        parentId: bookings.parentId,
+        careType: bookings.careType,
+        status: bookings.status,
+        totalAmount: bookings.totalAmount,
+        startTime: bookings.startTime,
       })
-      .from(verificationDocuments),
-    db.select().from(bookings).orderBy(desc(bookings.createdAt)).limit(6),
+      .from(bookings)
+      .orderBy(desc(bookings.createdAt))
+      .limit(limit),
     db
-      .select()
+      .select({
+        id: safetyIncidents.id,
+        incidentReference: safetyIncidents.incidentReference,
+        title: safetyIncidents.title,
+        category: safetyIncidents.category,
+        severity: safetyIncidents.severity,
+        status: safetyIncidents.status,
+        centerId: safetyIncidents.centerId,
+        occurredAt: safetyIncidents.occurredAt,
+      })
       .from(safetyIncidents)
       .orderBy(desc(safetyIncidents.occurredAt))
-      .limit(6),
+      .limit(limit),
     db
-      .select()
+      .select({
+        id: adminAuditLogs.id,
+        adminEmail: adminAuditLogs.adminEmail,
+        action: adminAuditLogs.action,
+        entityType: adminAuditLogs.entityType,
+        summary: adminAuditLogs.summary,
+        createdAt: adminAuditLogs.createdAt,
+      })
       .from(adminAuditLogs)
       .orderBy(desc(adminAuditLogs.createdAt))
-      .limit(8),
+      .limit(auditLimit),
     db
-      .select()
+      .select({
+        id: notifications.id,
+        type: notifications.type,
+        title: notifications.title,
+        message: notifications.message,
+        isRead: notifications.isRead,
+        createdAt: notifications.createdAt,
+      })
       .from(notifications)
       .orderBy(desc(notifications.createdAt))
-      .limit(8),
-    db.select().from(users),
-    db.select().from(providers),
-    db.select().from(centers),
+      .limit(notificationLimit),
   ]);
 
-  const userMap = new Map(allUsers.map((u) => [u.id, u]));
-  const providerMap = new Map(allProviders.map((p) => [p.id, p]));
-  const centerMap = new Map(allCenters.map((c) => [c.id, c]));
+  const verificationProviderIds = Array.from(
+    new Set(verificationsRows.map((v) => v.providerId))
+  );
+  const neededCenterIds = Array.from(
+    new Set([
+      ...recentBookingsRows.map((b) => b.centerId),
+      ...recentIncidentsRows.map((i) => i.centerId),
+    ])
+  );
+  const neededParentIds = Array.from(
+    new Set(recentBookingsRows.map((b) => b.parentId))
+  );
+
+  const [
+    verificationProviderRows,
+    docCountRows,
+    centerRows,
+    parentRows,
+  ] = await Promise.all([
+    verificationProviderIds.length > 0
+      ? db
+          .select({
+            id: providers.id,
+            organizationName: providers.organizationName,
+          })
+          .from(providers)
+          .where(inArray(providers.id, verificationProviderIds))
+      : Promise.resolve([]),
+    verificationProviderIds.length > 0
+      ? db
+          .select({
+            providerId: verificationDocuments.providerId,
+            docCount: sql<number>`count(*)::int`,
+          })
+          .from(verificationDocuments)
+          .where(inArray(verificationDocuments.providerId, verificationProviderIds))
+          .groupBy(verificationDocuments.providerId)
+      : Promise.resolve([]),
+    neededCenterIds.length > 0
+      ? db
+          .select({
+            id: centers.id,
+            name: centers.name,
+          })
+          .from(centers)
+          .where(inArray(centers.id, neededCenterIds))
+      : Promise.resolve([]),
+    neededParentIds.length > 0
+      ? db
+          .select({
+            id: users.id,
+            name: users.name,
+          })
+          .from(users)
+          .where(inArray(users.id, neededParentIds))
+      : Promise.resolve([]),
+  ]);
+
+  const providerNameMap = new Map(
+    verificationProviderRows.map((p) => [p.id, p.organizationName])
+  );
+  const docCountMap = new Map(
+    docCountRows
+      .filter((d): d is { providerId: string; docCount: number } =>
+        Boolean(d.providerId)
+      )
+      .map((d) => [d.providerId, Number(d.docCount ?? 0)])
+  );
+  const centerNameMap = new Map(centerRows.map((c) => [c.id, c.name]));
+  const parentNameMap = new Map(parentRows.map((u) => [u.id, u.name]));
 
   return {
     recentProviders: recentProvidersRows.map((p) => ({
@@ -256,30 +496,25 @@ export async function getAdminDashboardActivity(): Promise<
       organizationName: p.organizationName,
       city: p.city,
       state: p.state,
-      verificationStatus: p.verificationStatus,
+      verificationStatus: p.verificationStatus as VerificationStatus,
       createdAt: p.createdAt.toISOString(),
     })),
-    pendingVerifications: verificationsRows.map((v) => {
-      const prov = providerMap.get(v.providerId);
-      const docCount = docsRows.filter(
-        (d) => d.providerId === v.providerId
-      ).length;
-      return {
-        id: v.id,
-        providerId: v.providerId,
-        organizationName: prov?.organizationName ?? "Unknown Provider",
-        status: v.status,
-        submittedAt: v.submittedAt.toISOString(),
-        documentCount: docCount,
-      };
-    }),
+    pendingVerifications: verificationsRows.map((v) => ({
+      id: v.id,
+      providerId: v.providerId,
+      organizationName:
+        providerNameMap.get(v.providerId) ?? "Unknown Provider",
+      status: v.status as VerificationStatus,
+      submittedAt: v.submittedAt.toISOString(),
+      documentCount: docCountMap.get(v.providerId) ?? 0,
+    })),
     recentBookings: recentBookingsRows.map((b) => ({
       id: b.id,
       bookingReference: b.bookingReference,
-      centerName: centerMap.get(b.centerId)?.name ?? "Unknown Centre",
-      parentName: userMap.get(b.parentId)?.name ?? "Registered Parent",
+      centerName: centerNameMap.get(b.centerId) ?? "Unknown Centre",
+      parentName: parentNameMap.get(b.parentId) ?? "Registered Parent",
       careType: b.careType,
-      status: b.status,
+      status: b.status as BookingStatus,
       totalAmount: b.totalAmount,
       startTime: b.startTime.toISOString(),
     })),
@@ -288,9 +523,9 @@ export async function getAdminDashboardActivity(): Promise<
       incidentReference: inc.incidentReference,
       title: inc.title,
       category: inc.category,
-      severity: inc.severity,
-      status: inc.status,
-      centerName: centerMap.get(inc.centerId)?.name ?? "Unknown Centre",
+      severity: inc.severity as IncidentSeverity,
+      status: inc.status as IncidentStatus,
+      centerName: centerNameMap.get(inc.centerId) ?? "Unknown Centre",
       occurredAt: inc.occurredAt.toISOString(),
     })),
     recentAuditLogs: auditRows.map((log) => ({

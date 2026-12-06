@@ -39,6 +39,8 @@ export interface ScheduledMaintenanceTelemetry {
 export interface ScheduledMaintenanceRunResult {
   executed: boolean;
   skippedOverlappingRun: boolean;
+  partialFailure: boolean;
+  stepErrors: string[];
   triggerSource: "SERVICE_CRON" | "ADMIN_MANUAL" | "CLI_WORKER";
   startedAt: string;
   finishedAt: string;
@@ -58,6 +60,21 @@ export interface ScheduledMaintenanceRunResult {
   telemetry: ScheduledMaintenanceTelemetry;
 }
 
+function getConfiguredMaintenanceSecrets(
+  env: NodeJS.ProcessEnv = process.env
+): string[] {
+  const secrets: string[] = [];
+  const primary = env.CRON_MAINTENANCE_SECRET?.trim() ?? "";
+  if (primary.length >= 32) {
+    secrets.push(primary);
+  }
+  const vercelCronSecret = env.CRON_SECRET?.trim() ?? "";
+  if (vercelCronSecret.length >= 32 && vercelCronSecret !== primary) {
+    secrets.push(vercelCronSecret);
+  }
+  return secrets;
+}
+
 function safeCompareSecret(expected: string, provided: string): boolean {
   const hashA = crypto
     .createHash("sha256")
@@ -72,14 +89,16 @@ function safeCompareSecret(expected: string, provided: string): boolean {
 
 /**
  * Authenticates a service-to-service scheduled maintenance invocation using
- * `CRON_MAINTENANCE_SECRET` (>= 32 characters). Fails closed when unset or invalid.
+ * `CRON_MAINTENANCE_SECRET` (>= 32 characters) or Vercel's native `CRON_SECRET`
+ * (>= 32 characters, sent as `Authorization: Bearer <CRON_SECRET>` by Vercel Cron).
+ * Fails closed when unset or invalid.
  */
 export function verifyMaintenanceServiceSecret(headers: {
   authorization?: string | null;
   maintenanceSecret?: string | null;
 }): void {
-  const configuredSecret = process.env.CRON_MAINTENANCE_SECRET?.trim() ?? "";
-  if (configuredSecret.length < 32) {
+  const configuredSecrets = getConfiguredMaintenanceSecrets(process.env);
+  if (configuredSecrets.length === 0) {
     throw new AdminAuthError(
       "MAINTENANCE_SECRET_UNCONFIGURED",
       "Scheduled maintenance service authentication secret is not configured.",
@@ -95,7 +114,16 @@ export function verifyMaintenanceServiceSecret(headers: {
     }
   }
 
-  if (!candidate || !safeCompareSecret(configuredSecret, candidate)) {
+  let matched = false;
+  if (candidate) {
+    for (const secret of configuredSecrets) {
+      if (safeCompareSecret(secret, candidate)) {
+        matched = true;
+      }
+    }
+  }
+
+  if (!matched) {
     throw new AdminAuthError(
       "UNAUTHORIZED_MAINTENANCE_TRIGGER",
       "Invalid or missing scheduled maintenance service credentials.",
@@ -170,8 +198,7 @@ export async function getScheduledMaintenanceStatus(): Promise<ScheduledMaintena
   ]);
 
   const saved = (savedRows[0]?.settingValue ?? {}) as Partial<ScheduledMaintenanceTelemetry>;
-  const secretConfigured =
-    (process.env.CRON_MAINTENANCE_SECRET?.trim().length ?? 0) >= 32;
+  const secretConfigured = getConfiguredMaintenanceSecrets(process.env).length > 0;
 
   return {
     pendingOutboxCount: counts.pendingOutboxCount,
@@ -335,6 +362,8 @@ export async function runScheduledMaintenanceCycle(params?: {
     return {
       executed: false,
       skippedOverlappingRun: true,
+      partialFailure: false,
+      stepErrors: [],
       triggerSource,
       startedAt: startedDate.toISOString(),
       finishedAt: new Date().toISOString(),
@@ -356,51 +385,111 @@ export async function runScheduledMaintenanceCycle(params?: {
   }
 
   try {
-    const outboxResult = await processNotificationOutboxBatch({
-      batchSize: Math.min(100, Math.max(1, params?.outboxBatchSize ?? 50)),
-      workerId: `scheduled-maint-${runId.slice(-8)}`,
-      now: startedDate,
-    });
+    const stepErrors: string[] = [];
+    let outboxResult = {
+      claimed: 0,
+      delivered: 0,
+      retryScheduled: 0,
+      permanentlyFailed: 0,
+    };
+    let holdResult = {
+      scannedExpiredHolds: 0,
+      expiredAllocationIds: [] as string[],
+    };
+    let expiredEmergCount = 0;
+    let expiredIdempotencyRecordsCleaned = 0;
 
-    const holdResult = await cleanupExpiredBookingHolds({
-      batchSize: Math.min(500, Math.max(1, params?.holdBatchSize ?? 200)),
-      dryRun: false,
-      now: startedDate,
-      admin: params?.admin,
-      ipAddress: params?.ipAddress,
-      userAgent: params?.userAgent,
-    });
+    try {
+      const res = await processNotificationOutboxBatch({
+        batchSize: Math.min(100, Math.max(1, params?.outboxBatchSize ?? 50)),
+        workerId: `scheduled-maint-${runId.slice(-8)}`,
+        now: startedDate,
+      });
+      outboxResult = {
+        claimed: res.claimed,
+        delivered: res.delivered,
+        retryScheduled: res.retryScheduled,
+        permanentlyFailed: res.permanentlyFailed,
+      };
+    } catch (err) {
+      stepErrors.push(
+        `outbox: ${sanitizeErrorForServerLog(err).slice(0, 140)}`
+      );
+    }
 
-    const expiredEmergRows = await db
-      .update(emergencyPickupApprovalRequests)
-      .set({ status: "EXPIRED", updatedAt: startedDate })
-      .where(
-        and(
-          inArray(emergencyPickupApprovalRequests.status, [
-            "PENDING_SECOND_APPROVAL",
-            "APPROVED",
-          ]),
-          lt(emergencyPickupApprovalRequests.expiresAt, startedDate)
+    try {
+      const res = await cleanupExpiredBookingHolds({
+        batchSize: Math.min(500, Math.max(1, params?.holdBatchSize ?? 200)),
+        dryRun: false,
+        now: startedDate,
+        admin: params?.admin,
+        ipAddress: params?.ipAddress,
+        userAgent: params?.userAgent,
+      });
+      holdResult = {
+        scannedExpiredHolds: res.scannedExpiredHolds,
+        expiredAllocationIds: res.expiredAllocationIds,
+      };
+    } catch (err) {
+      stepErrors.push(
+        `holds: ${sanitizeErrorForServerLog(err).slice(0, 140)}`
+      );
+    }
+
+    try {
+      const expiredEmergRows = await db
+        .update(emergencyPickupApprovalRequests)
+        .set({ status: "EXPIRED", updatedAt: startedDate })
+        .where(
+          and(
+            inArray(emergencyPickupApprovalRequests.status, [
+              "PENDING_SECOND_APPROVAL",
+              "APPROVED",
+            ]),
+            lt(emergencyPickupApprovalRequests.expiresAt, startedDate)
+          )
         )
-      )
-      .returning({ id: emergencyPickupApprovalRequests.id });
+        .returning({ id: emergencyPickupApprovalRequests.id });
+      expiredEmergCount = expiredEmergRows.length;
+    } catch (err) {
+      stepErrors.push(
+        `emergencyApprovals: ${sanitizeErrorForServerLog(err).slice(0, 140)}`
+      );
+    }
 
-    const expiredIdempotencyRecordsCleaned =
-      await cleanupExpiredIdempotencyRecords(startedDate);
+    try {
+      expiredIdempotencyRecordsCleaned =
+        await cleanupExpiredIdempotencyRecords(startedDate);
+    } catch (err) {
+      stepErrors.push(
+        `idempotency: ${sanitizeErrorForServerLog(err).slice(0, 140)}`
+      );
+    }
 
     const finishedDate = new Date();
     const durationMs = Math.max(0, Date.now() - startedMs);
+    const partialFailure = stepErrors.length > 0;
 
     const telemetry = await persistMaintenanceTelemetry(
-      {
-        lastSuccessAt: finishedDate.toISOString(),
-        lastTriggerSource: triggerSource,
-        lastRunDurationMs: durationMs,
-        lastOutboxDeliveredCount: outboxResult.delivered,
-        lastExpiredHoldsCleanedCount: holdResult.expiredAllocationIds.length,
-        lastExpiredEmergencyRequestsCount: expiredEmergRows.length,
-        lastErrorSummary: null,
-      },
+      partialFailure
+        ? {
+            lastFailureAt: finishedDate.toISOString(),
+            lastTriggerSource: triggerSource,
+            lastRunDurationMs: durationMs,
+            lastOutboxDeliveredCount: outboxResult.delivered,
+            lastExpiredHoldsCleanedCount: holdResult.expiredAllocationIds.length,
+            lastExpiredEmergencyRequestsCount: expiredEmergCount,
+            lastErrorSummary: stepErrors.join(" | ").slice(0, 400),
+          }
+        : {
+            lastSuccessAt: finishedDate.toISOString(),
+            lastTriggerSource: triggerSource,
+            lastRunDurationMs: durationMs,
+            lastOutboxDeliveredCount: outboxResult.delivered,
+            lastExpiredHoldsCleanedCount: holdResult.expiredAllocationIds.length,
+            lastExpiredEmergencyRequestsCount: expiredEmergCount,
+            lastErrorSummary: null,
+          },
       params?.admin?.id ?? null
     );
 
@@ -411,15 +500,18 @@ export async function runScheduledMaintenanceCycle(params?: {
         action: "SCHEDULED_MAINTENANCE_CYCLE_EXECUTED",
         entityType: "PLATFORM_MAINTENANCE",
         entityId: null,
-        summary: `Executed maintenance cycle (${triggerSource}): outboxDelivered=${outboxResult.delivered}, holdsExpired=${holdResult.expiredAllocationIds.length}, emergencyApprovalsExpired=${expiredEmergRows.length}.`,
+        summary: `Executed maintenance cycle (${triggerSource}, partialFailure=${partialFailure}): outboxDelivered=${outboxResult.delivered}, holdsExpired=${holdResult.expiredAllocationIds.length}, emergencyApprovalsExpired=${expiredEmergCount}.`,
+        outcome: partialFailure ? "FAILURE" : "SUCCESS",
         newState: {
           triggerSource,
+          partialFailure,
+          stepErrors,
           outboxClaimed: outboxResult.claimed,
           outboxDelivered: outboxResult.delivered,
           outboxRetryScheduled: outboxResult.retryScheduled,
           outboxPermanentlyFailed: outboxResult.permanentlyFailed,
           expiredHoldsCleaned: holdResult.expiredAllocationIds.length,
-          expiredEmergencyRequestsCleaned: expiredEmergRows.length,
+          expiredEmergencyRequestsCleaned: expiredEmergCount,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -429,6 +521,8 @@ export async function runScheduledMaintenanceCycle(params?: {
     return {
       executed: true,
       skippedOverlappingRun: false,
+      partialFailure,
+      stepErrors,
       triggerSource,
       startedAt: startedDate.toISOString(),
       finishedAt: finishedDate.toISOString(),
@@ -443,7 +537,7 @@ export async function runScheduledMaintenanceCycle(params?: {
         scannedExpiredHolds: holdResult.scannedExpiredHolds,
         expiredHoldsCleaned: holdResult.expiredAllocationIds.length,
       },
-      expiredEmergencyRequestsCleaned: expiredEmergRows.length,
+      expiredEmergencyRequestsCleaned: expiredEmergCount,
       expiredIdempotencyRecordsCleaned,
       telemetry,
     };

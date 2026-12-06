@@ -13,7 +13,10 @@ import type {
   GuardianOtpDeliveryStatus,
   PickupAuthorizationStatus,
 } from "../../lib/admin/types";
-import { resolvePublicAppOrigin } from "../config/runtime-config";
+import {
+  PublicAppOriginError,
+  resolvePublicAppOrigin,
+} from "../config/runtime-config";
 import {
   buildGuardianPickupVerificationEmailContent,
   GuardianMailDeliveryError,
@@ -448,35 +451,32 @@ async function dispatchGuardianChallengeEmailPostCommit(params: {
   deliveryStatus: GuardianOtpDeliveryStatus;
   deliveryMessage: string;
 }> {
-  let appOrigin = "http://localhost:3000";
-  try {
-    appOrigin = resolvePublicAppOrigin();
-  } catch {
-    appOrigin = process.env.NEXT_PUBLIC_APP_URL?.trim() || "http://localhost:3000";
-  }
-  const confirmationUrl = `${appOrigin.replace(/\/+$/, "")}/guardian/confirm-pickup?token=${encodeURIComponent(
-    params.confirmationToken
-  )}`;
-
   const childDisplayInitial = params.childFirstName
     ? `${params.childFirstName.charAt(0).toUpperCase()}.`
     : "Child";
 
-  const mailInput = {
-    recipientEmail: params.parent.email,
-    recipientName: params.parent.name,
-    childDisplayInitial,
-    centerName: params.centerName,
-    pickupPersonName: params.pickup.pickupPersonName,
-    pickupPersonRelationship: params.pickup.relationship,
-    otpCode: params.rawOtpCode,
-    confirmationUrl,
-    expiresInMinutes: Math.floor(GUARDIAN_CHALLENGE_TTL_MS / 60_000),
-    pickupId: params.pickup.id,
-    challengeVersion: params.pickup.challengeVersion,
-  };
-
   try {
+    // Strictly resolve trusted public origin BEFORE constructing verification link or sending email.
+    // In production, missing/HTTP/localhost/malformed origins fail closed without sending an email.
+    const appOrigin = resolvePublicAppOrigin();
+    const confirmationUrl = `${appOrigin.replace(/\/+$/, "")}/guardian/confirm-pickup?token=${encodeURIComponent(
+      params.confirmationToken
+    )}`;
+
+    const mailInput = {
+      recipientEmail: params.parent.email,
+      recipientName: params.parent.name,
+      childDisplayInitial,
+      centerName: params.centerName,
+      pickupPersonName: params.pickup.pickupPersonName,
+      pickupPersonRelationship: params.pickup.relationship,
+      otpCode: params.rawOtpCode,
+      confirmationUrl,
+      expiresInMinutes: Math.floor(GUARDIAN_CHALLENGE_TTL_MS / 60_000),
+      pickupId: params.pickup.id,
+      challengeVersion: params.pickup.challengeVersion,
+    };
+
     // Always validate template escaping & rendering first
     buildGuardianPickupVerificationEmailContent(mailInput);
 
@@ -563,8 +563,10 @@ async function dispatchGuardianChallengeEmailPostCommit(params: {
     };
   } catch (err) {
     const failedAt = new Date();
-    const genericError =
-      err instanceof GuardianMailDeliveryError
+    const isOriginConfigErr = err instanceof PublicAppOriginError;
+    const genericError = isOriginConfigErr
+      ? "Application public URL is not securely configured for guardian verification links."
+      : err instanceof GuardianMailDeliveryError
         ? err.message
         : "Guardian verification email could not be delivered right now.";
 
@@ -595,12 +597,15 @@ async function dispatchGuardianChallengeEmailPostCommit(params: {
       action: "GUARDIAN_PICKUP_OTP_DELIVERY_FAILED",
       entityType: "AUTHORIZED_PICKUP",
       entityId: params.pickup.id,
-      summary: `Guardian OTP email delivery failed for pickup authorization ${params.pickup.id} (v${params.pickup.challengeVersion}); delegate remains PENDING_GUARDIAN.`,
+      summary: isOriginConfigErr
+        ? `Blocked guardian OTP email dispatch for pickup authorization ${params.pickup.id} (v${params.pickup.challengeVersion}) due to unsafe public URL configuration (${err.code}); delegate remains PENDING_GUARDIAN.`
+        : `Guardian OTP email delivery failed for pickup authorization ${params.pickup.id} (v${params.pickup.challengeVersion}); delegate remains PENDING_GUARDIAN.`,
       outcome: "FAILURE",
       newState: {
         authorizationStatus: "PENDING_GUARDIAN",
         guardianOtpDeliveryStatus: "FAILED",
         challengeVersion: params.pickup.challengeVersion,
+        ...(isOriginConfigErr ? { configErrorCode: err.code } : {}),
       },
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
@@ -610,8 +615,9 @@ async function dispatchGuardianChallengeEmailPostCommit(params: {
       updatedPickup: updatedPickup ?? params.pickup,
       otpDispatched: false,
       deliveryStatus: "FAILED",
-      deliveryMessage:
-        "Pickup authorization saved in PENDING_GUARDIAN state, but the verification email could not be delivered. Retry sending when email service is available.",
+      deliveryMessage: isOriginConfigErr
+        ? "Pickup authorization saved in PENDING_GUARDIAN state, but the verification email was not sent because the application public URL is misconfigured."
+        : "Pickup authorization saved in PENDING_GUARDIAN state, but the verification email could not be delivered. Retry sending when email service is available.",
     };
   }
 }

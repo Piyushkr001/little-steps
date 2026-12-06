@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
+import { NextRequest } from "next/server";
+import {
+  GET as maintenanceRouteGet,
+  POST as maintenanceRoutePost,
+} from "../app/api/v1/internal/maintenance/run/route";
 import { setDatabaseInstanceForTests } from "../config/db";
 import {
   bookingAllocations,
@@ -15,9 +20,17 @@ import {
   centers,
   children,
   emergencyPickupApprovalRequests,
+  platformSettings,
   providers,
   users,
 } from "../config/schema";
+import {
+  checkRateLimit,
+  extractTrustedClientIp,
+  getConfiguredRateLimitBackend,
+  resetAllRateLimitsForTests,
+  setRateLimitBackendForTests,
+} from "../server/middleware/rate-limit";
 import { checkScopedIdempotencyInsideTx } from "../server/services/booking-idempotency.service";
 import { setBookingEmailInterceptorForTests } from "../server/services/booking-notifications.service";
 import {
@@ -464,6 +477,245 @@ async function runBookingReliabilityMaintenanceSuite() {
     assert.ok(status.lastSuccessAt);
     assert.equal(status.pendingOutboxCount, 0);
     console.log("    [PASS] Maintenance secret auth, retry delivery, hold/approval cleanup, idempotency, and telemetry verified.");
+
+    console.log("RM5. Testing Upstash Redis Malformed-Response Fail-Closed, Concurrency, Expiry & Proxy IP Hardening...");
+    const origFetch = globalThis.fetch;
+    const origRedisUrl = process.env.UPSTASH_REDIS_REST_URL;
+    const origRedisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+    const origTrustProxy = process.env.TRUST_PROXY;
+    const origVercel = process.env.VERCEL;
+    const origCfPages = process.env.CF_PAGES;
+    const mutableEnv = process.env as Record<string, string | undefined>;
+    const origNodeEnv = mutableEnv.NODE_ENV;
+    try {
+      // Proxy IP precedence checks
+      delete process.env.TRUST_PROXY;
+      delete process.env.VERCEL;
+      delete process.env.CF_PAGES;
+      assert.equal(
+        extractTrustedClientIp(
+          { "x-forwarded-for": "203.0.113.5", "cf-connecting-ip": "198.51.100.7" },
+          "10.0.0.1"
+        ),
+        "10.0.0.1",
+        "Must ignore spoofed headers when proxy trust is disabled"
+      );
+
+      // Behind Vercel (without Cloudflare): trust x-vercel-forwarded-for, ignore spoofable cf-connecting-ip!
+      process.env.VERCEL = "1";
+      assert.equal(
+        extractTrustedClientIp(
+          {
+            "cf-connecting-ip": "198.51.100.99",
+            "x-vercel-forwarded-for": "203.0.113.42",
+            "x-real-ip": "203.0.113.43",
+          },
+          "10.0.0.1"
+        ),
+        "203.0.113.42",
+        "Behind Vercel, x-vercel-forwarded-for must win over spoofable cf-connecting-ip"
+      );
+      delete process.env.VERCEL;
+
+      // Behind Cloudflare Pages: trust cf-connecting-ip
+      process.env.CF_PAGES = "1";
+      assert.equal(
+        extractTrustedClientIp(
+          {
+            "cf-connecting-ip": "198.51.100.77",
+            "x-forwarded-for": "203.0.113.5",
+          },
+          "10.0.0.1"
+        ),
+        "198.51.100.77"
+      );
+      delete process.env.CF_PAGES;
+
+      // Backend selection helper
+      assert.equal(
+        getConfiguredRateLimitBackend({
+          UPSTASH_REDIS_REST_URL: "https://example.upstash.io",
+          UPSTASH_REDIS_REST_TOKEN: "test-token",
+        }),
+        "redis"
+      );
+      assert.equal(getConfiguredRateLimitBackend({}), "database");
+
+      // Redis malformed responses & network errors MUST fail closed in production!
+      process.env.UPSTASH_REDIS_REST_URL = "https://mock-upstash.example.test";
+      process.env.UPSTASH_REDIS_REST_TOKEN = "mock-secret-do-not-log";
+      setRateLimitBackendForTests(null);
+      mutableEnv.NODE_ENV = "production";
+
+      for (const badBody of [
+        { result: null },
+        { error: "ERR syntax error" },
+        { result: ["not-an-int", 5000] },
+        { result: [] },
+      ]) {
+        globalThis.fetch = (async () =>
+          new Response(JSON.stringify(badBody), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })) as typeof fetch;
+
+        const failClosed = await checkRateLimit("prod-malformed-test:1", 5, 60_000);
+        assert.equal(
+          failClosed.allowed,
+          false,
+          "Malformed Redis response must fail closed in production"
+        );
+      }
+
+      // Network error in production -> fails closed
+      globalThis.fetch = (async () => {
+        throw new Error("Simulated Redis network timeout");
+      }) as typeof fetch;
+      const netFailClosed = await checkRateLimit("prod-network-test:1", 5, 60_000);
+      assert.equal(netFailClosed.allowed, false);
+
+      // Valid Redis atomic EVAL response: concurrent increments + window expiration reset
+      let mockRedisCount = 0;
+      let mockWindowReset = Date.now() + 80;
+      globalThis.fetch = (async () => {
+        const nowMs = Date.now();
+        if (nowMs >= mockWindowReset) {
+          mockRedisCount = 0;
+          mockWindowReset = nowMs + 80;
+        }
+        mockRedisCount++;
+        return new Response(
+          JSON.stringify({
+            result: [mockRedisCount, Math.max(1, mockWindowReset - nowMs)],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }) as typeof fetch;
+
+      const concurrentRes = await Promise.all([
+        checkRateLimit("prod-conc-test:1", 2, 80),
+        checkRateLimit("prod-conc-test:1", 2, 80),
+        checkRateLimit("prod-conc-test:1", 2, 80),
+      ]);
+      assert.equal(concurrentRes.filter((r) => r.allowed).length, 2);
+      assert.equal(concurrentRes.filter((r) => !r.allowed).length, 1);
+
+      await new Promise((r) => setTimeout(r, 95));
+      const afterReset = await checkRateLimit("prod-conc-test:1", 2, 80);
+      assert.equal(afterReset.allowed, true);
+      assert.equal(afterReset.remaining, 1);
+      console.log("    [PASS] Malformed Redis responses fail closed, concurrency & window reset work, and proxy IP precedence hardened.");
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+      else process.env.UPSTASH_REDIS_REST_URL = origRedisUrl;
+      if (origRedisToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+      else process.env.UPSTASH_REDIS_REST_TOKEN = origRedisToken;
+      if (origTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = origTrustProxy;
+      if (origVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = origVercel;
+      if (origCfPages === undefined) delete process.env.CF_PAGES;
+      else process.env.CF_PAGES = origCfPages;
+      if (origNodeEnv === undefined) delete mutableEnv.NODE_ENV;
+      else mutableEnv.NODE_ENV = origNodeEnv;
+      setRateLimitBackendForTests("memory-test");
+      resetAllRateLimitsForTests();
+    }
+
+    console.log("RM6. Testing Vercel-Compatible GET/POST Maintenance Route Auth, Overlapping Lease Skip & Partial-Failure Recovery...");
+    const origCronSecret = process.env.CRON_SECRET;
+    try {
+      setRateLimitBackendForTests("memory-test");
+      resetAllRateLimitsForTests();
+      const vercelSecret =
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+      process.env.CRON_SECRET = vercelSecret;
+
+      // Unauthenticated GET & POST MUST return 401
+      const unauthGet = await maintenanceRouteGet(
+        new NextRequest("http://localhost:3000/api/v1/internal/maintenance/run")
+      );
+      assert.equal(unauthGet.status, 401);
+      const unauthPost = await maintenanceRoutePost(
+        new NextRequest("http://localhost:3000/api/v1/internal/maintenance/run", {
+          method: "POST",
+        })
+      );
+      assert.equal(unauthPost.status, 401);
+
+      // Authenticated Vercel Cron GET with Bearer CRON_SECRET succeeds 200
+      const authGet = await maintenanceRouteGet(
+        new NextRequest("http://localhost:3000/api/v1/internal/maintenance/run", {
+          headers: { authorization: `Bearer ${vercelSecret}` },
+        })
+      );
+      assert.equal(authGet.status, 200);
+      assert.match(authGet.headers.get("cache-control") ?? "", /no-store/i);
+
+      // Authenticated external scheduler POST with Bearer CRON_MAINTENANCE_SECRET succeeds 200
+      const authPost = await maintenanceRoutePost(
+        new NextRequest("http://localhost:3000/api/v1/internal/maintenance/run", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${process.env.CRON_MAINTENANCE_SECRET}`,
+          },
+        })
+      );
+      assert.equal(authPost.status, 200);
+
+      // Overlapping active lease skips cleanly without corrupting state
+      await mem.db
+        .update(platformSettings)
+        .set({
+          settingValue: {
+            runId: "other-active-runner",
+            leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        })
+        .where(eq(platformSettings.settingKey, "ops:scheduled_maintenance_lease"));
+
+      const overlapRes = await runScheduledMaintenanceCycle({
+        triggerSource: "SERVICE_CRON",
+      });
+      assert.equal(overlapRes.executed, false);
+      assert.equal(overlapRes.skippedOverlappingRun, true);
+
+      // Expire lease & simulate partial failure in one subtask (emergency_pickup_approval_requests update fails)
+      await mem.db
+        .update(platformSettings)
+        .set({
+          settingValue: {
+            runId: null,
+            leaseExpiresAt: new Date(0).toISOString(),
+          },
+        })
+        .where(eq(platformSettings.settingKey, "ops:scheduled_maintenance_lease"));
+
+      mem.setFailNextUpdateOn(emergencyPickupApprovalRequests);
+      const partialRes = await runScheduledMaintenanceCycle({
+        triggerSource: "SERVICE_CRON",
+      });
+      assert.equal(partialRes.executed, true);
+      assert.equal(partialRes.partialFailure, true);
+      assert.ok(partialRes.stepErrors.some((e) => e.startsWith("emergencyApprovals:")));
+      assert.ok(partialRes.telemetry.lastFailureAt);
+      assert.ok(partialRes.telemetry.lastErrorSummary);
+
+      // Subsequent cycle recovers cleanly and clears lastErrorSummary!
+      const recoveryRes = await runScheduledMaintenanceCycle({
+        triggerSource: "SERVICE_CRON",
+      });
+      assert.equal(recoveryRes.executed, true);
+      assert.equal(recoveryRes.partialFailure, false);
+      assert.equal(recoveryRes.stepErrors.length, 0);
+      assert.equal(recoveryRes.telemetry.lastErrorSummary, null);
+      console.log("    [PASS] Vercel GET/POST maintenance auth, overlap skip, partial failure telemetry, and clean recovery verified.");
+    } finally {
+      if (origCronSecret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = origCronSecret;
+      setRateLimitBackendForTests(null);
+    }
 
     console.log("==================================================================");
     console.log("ALL PHASE 3.2 BOOKING RELIABILITY & MAINTENANCE TESTS PASSED!");

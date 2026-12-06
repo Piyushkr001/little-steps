@@ -36,9 +36,18 @@ import {
 } from "../config/schema";
 import { ALL_ADMIN_PERMISSIONS } from "../server/security/permissions";
 import { setGuardianVerificationMailInterceptorForTests } from "../server/mail/guardian-verification.mail";
+import { setRateLimitBackendForTests } from "../server/middleware/rate-limit";
 import { checkInChild, checkOutChild } from "../server/services/attendance.service";
 import { checkCenterAvailability } from "../server/services/availability.service";
-import { enqueueBookingNotification } from "../server/services/booking-notifications.service";
+import {
+  enqueueBookingNotification,
+  flushBookingNotificationOutbox,
+} from "../server/services/booking-notifications.service";
+import {
+  getAdminDashboardActivity,
+  getAdminDashboardAnalytics,
+  getAdminDashboardStats,
+} from "../server/services/dashboard.service";
 import { executeHistoricalBookingReconciliation } from "../server/services/booking-reconciliation.service";
 import {
   cancelBooking,
@@ -120,12 +129,15 @@ async function runCapacityConcurrencyPgSuite() {
   const origNodeEnv = mutableEnv.NODE_ENV;
   const origSessionSecret = process.env.ADMIN_SESSION_SECRET;
   const origOtpSecret = process.env.ADMIN_OTP_HMAC_SECRET;
+  const origAppUrl = process.env.NEXT_PUBLIC_APP_URL;
   mutableEnv.NODE_ENV = "test";
   process.env.ADMIN_SESSION_SECRET =
     "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f";
   process.env.ADMIN_OTP_HMAC_SECRET =
     process.env.ADMIN_OTP_HMAC_SECRET ||
     "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3000";
+  setRateLimitBackendForTests("database");
   setDatabaseInstanceForTests(null);
 
   assert.equal(resolveDatabaseConnectionString(process.env), testDbUrl);
@@ -1116,6 +1128,110 @@ async function runCapacityConcurrencyPgSuite() {
       "Concurrent historical reconciliation must backfill strictly ONE confirmed allocation"
     );
 
+    // Scenario M (Phase 3.2 Stabilization): Active Worker Lease Preservation During Post-Commit Error Recovery
+    console.log("PG-M. Active Worker Lease Preservation During Post-Commit Outbox Error Recovery...");
+    const leaseActiveId = await enqueueBookingNotification({
+      bookingId: winnerId,
+      recipientUserId: winnerParent.id,
+      recipientEmail: winnerParent.email,
+      audienceRole: "PARENT",
+      eventType: "BOOKING_CONFIRMED",
+      title: `PG Active Lease ${runTag}`,
+      message: "Must keep active lease owned by worker-alpha",
+      idempotencyKey: `PG-LEASE-ACTIVE-${runTag}`,
+    });
+    const leaseExpiredId = await enqueueBookingNotification({
+      bookingId: winnerId,
+      recipientUserId: winnerParent.id,
+      recipientEmail: winnerParent.email,
+      audienceRole: "PARENT",
+      eventType: "BOOKING_CONFIRMED",
+      title: `PG Expired Lease ${runTag}`,
+      message: "Expired lease should be safely recovered",
+      idempotencyKey: `PG-LEASE-EXPIRED-${runTag}`,
+    });
+    assert.ok(leaseActiveId && leaseExpiredId);
+
+    const pgLeaseNow = new Date();
+    const pgActiveExpiry = new Date(pgLeaseNow.getTime() + 120_000);
+    const pgExpiredTime = new Date(pgLeaseNow.getTime() - 30_000);
+
+    await db
+      .update(bookingNotificationOutbox)
+      .set({
+        status: "PROCESSING",
+        claimedByWorkerId: `worker-alpha-${runTag}`,
+        claimedAt: pgLeaseNow,
+        leaseExpiresAt: pgActiveExpiry,
+      })
+      .where(eq(bookingNotificationOutbox.id, leaseActiveId));
+
+    await db
+      .update(bookingNotificationOutbox)
+      .set({
+        status: "PROCESSING",
+        claimedByWorkerId: `worker-crashed-${runTag}`,
+        claimedAt: new Date(pgLeaseNow.getTime() - 120_000),
+        leaseExpiresAt: pgExpiredTime,
+      })
+      .where(eq(bookingNotificationOutbox.id, leaseExpiredId));
+
+    // Flush targeting both IDs: worker-alpha's active lease MUST remain intact while expired row is claimed/delivered!
+    const pgFlushMixed = await flushBookingNotificationOutbox(
+      [leaseActiveId, leaseExpiredId],
+      { workerId: `post-commit-check-${runTag}`, now: pgLeaseNow }
+    );
+    assert.equal(pgFlushMixed.delivered, 1);
+
+    const [pgStillOwned] = await db
+      .select()
+      .from(bookingNotificationOutbox)
+      .where(eq(bookingNotificationOutbox.id, leaseActiveId));
+    assert.equal(pgStillOwned?.status, "PROCESSING");
+    assert.equal(pgStillOwned?.claimedByWorkerId, `worker-alpha-${runTag}`);
+    assert.equal(pgStillOwned?.leaseExpiresAt?.getTime(), pgActiveExpiry.getTime());
+
+    const [pgRecoveredDelivered] = await db
+      .select()
+      .from(bookingNotificationOutbox)
+      .where(eq(bookingNotificationOutbox.id, leaseExpiredId));
+    assert.equal(pgRecoveredDelivered?.status, "DELIVERED");
+
+    // Scenario N (Phase 3.2 Stabilization): PostgreSQL SQL Aggregation Dashboard Analytics & Bounded Activity
+    console.log("PG-N. PostgreSQL SQL Aggregation Dashboard Stats, Analytics & Bounded Activity...");
+    const [dashStats, dashAnalytics, dashActivity] = await Promise.all([
+      getAdminDashboardStats(),
+      getAdminDashboardAnalytics({ centerLimit: 5 }),
+      getAdminDashboardActivity({ limit: 3, auditLimit: 4, notificationLimit: 4 }),
+    ]);
+    assert.ok(dashStats.totalUsers >= 5);
+    assert.ok(dashStats.totalParents >= 2);
+    assert.ok(dashStats.totalProviders >= 1);
+    assert.ok(dashStats.totalCenters >= 2);
+    assert.ok(dashStats.totalBookings >= 4);
+    assert.ok(dashStats.activeSubscriptions >= 1);
+
+    assert.equal(dashAnalytics.monthlyActivity.length, 6);
+    assert.equal(dashAnalytics.bookingTrendsByStatus.length, 8);
+    assert.ok(
+      dashAnalytics.bookingTrendsByStatus.some(
+        (b) => b.status === "COMPLETED" && b.count >= 2
+      )
+    );
+    assert.ok(dashAnalytics.providerApprovalRates.approved >= 1);
+    assert.ok(dashAnalytics.centerCapacityUtilization.length <= 5);
+    assert.ok(dashAnalytics.centerCapacityUtilization.length >= 2);
+
+    assert.ok(dashActivity.recentProviders.length <= 3);
+    assert.ok(dashActivity.recentBookings.length <= 3);
+    assert.ok(dashActivity.recentAuditLogs.length <= 4);
+    assert.ok(dashActivity.notifications.length <= 4);
+    // Verify no sensitive parent email/token fields are exposed in dashboard recentBookings
+    for (const bk of dashActivity.recentBookings) {
+      assert.equal("parentEmail" in bk, false);
+      assert.equal("passwordHash" in bk, false);
+    }
+
     console.log("==================================================================");
     console.log("ALL REAL POSTGRESQL PHASE 3.1 & 3.2 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
     console.log("==================================================================");
@@ -1218,6 +1334,12 @@ async function runCapacityConcurrencyPgSuite() {
     if (origOtpSecret !== undefined) {
       process.env.ADMIN_OTP_HMAC_SECRET = origOtpSecret;
     }
+    if (origAppUrl === undefined) {
+      delete process.env.NEXT_PUBLIC_APP_URL;
+    } else {
+      process.env.NEXT_PUBLIC_APP_URL = origAppUrl;
+    }
+    setRateLimitBackendForTests(null);
     await closeDatabasePool();
   }
 }

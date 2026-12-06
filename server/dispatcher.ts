@@ -615,13 +615,25 @@ export async function dispatchAdminApiRequest(
 
     if (routeKey === "GET /dashboard/analytics") {
       await requireAdminPermission(admin, "dashboard:read", req, routeKey);
-      const analytics = await getAdminDashboardAnalytics();
+      const analytics = await getAdminDashboardAnalytics({
+        centerLimit: req.query.centerLimit
+          ? Number(req.query.centerLimit)
+          : undefined,
+      });
       return { status: 200, body: { success: true, data: analytics } };
     }
 
     if (routeKey === "GET /dashboard/activity") {
       await requireAdminPermission(admin, "dashboard:read", req, routeKey);
-      const activity = await getAdminDashboardActivity();
+      const activity = await getAdminDashboardActivity({
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+        auditLimit: req.query.auditLimit
+          ? Number(req.query.auditLimit)
+          : undefined,
+        notificationLimit: req.query.notificationLimit
+          ? Number(req.query.notificationLimit)
+          : undefined,
+      });
       return { status: 200, body: { success: true, data: activity } };
     }
 

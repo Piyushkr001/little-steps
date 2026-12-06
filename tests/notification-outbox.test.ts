@@ -17,6 +17,7 @@ import {
 } from "../config/schema";
 import {
   enqueueBookingNotification,
+  flushBookingNotificationOutbox,
   setBookingEmailInterceptorForTests,
 } from "../server/services/booking-notifications.service";
 import { createBooking } from "../server/services/booking.service";
@@ -389,8 +390,144 @@ async function runNotificationOutboxSuite() {
     assert.equal(maxFailInAppRows.length, 1);
     console.log("    [PASS] Exhausted retries transition to PERMANENTLY_FAILED; manual operator retry recovers cleanly.");
 
+    console.log("N4. Testing Active Lease Preservation During Post-Commit Error Recovery & Same-Row Race...");
+    const raceItemId = await enqueueBookingNotification({
+      bookingId: created.booking.id,
+      recipientUserId: parent.id,
+      recipientEmail: parent.email,
+      audienceRole: "PARENT",
+      eventType: "BOOKING_APPROACHING",
+      title: "Same Row Race",
+      message: "Two workers race for the same outbox item",
+      idempotencyKey: "SAME:ROW:RACE:1",
+    });
+    assert.ok(raceItemId);
+    let raceEmailCount = 0;
+    setOutboxEmailInterceptorForTests(async () => {
+      raceEmailCount++;
+    });
+    const [raceW1, raceW2] = await Promise.all([
+      processNotificationOutboxBatch({
+        outboxIds: [raceItemId],
+        batchSize: 1,
+        workerId: "race-worker-1",
+      }),
+      processNotificationOutboxBatch({
+        outboxIds: [raceItemId],
+        batchSize: 1,
+        workerId: "race-worker-2",
+      }),
+    ]);
+    assert.equal(raceW1.claimed + raceW2.claimed, 1);
+    assert.equal(raceW1.delivered + raceW2.delivered, 1);
+    assert.equal(raceEmailCount, 1);
+
+    // Seed 3 items: (a) active PROCESSING lease owned by another worker, (b) expired lease, (c) permanently failed
+    const activeLeaseId = await enqueueBookingNotification({
+      bookingId: created.booking.id,
+      recipientUserId: parent.id,
+      recipientEmail: parent.email,
+      audienceRole: "PARENT",
+      eventType: "BOOKING_CONFIRMED",
+      title: "Active Other Worker Lease",
+      message: "Owned by another worker",
+      idempotencyKey: "LEASE:ACTIVE:OTHER",
+    });
+    const expiredLeaseId = await enqueueBookingNotification({
+      bookingId: created.booking.id,
+      recipientUserId: parent.id,
+      recipientEmail: parent.email,
+      audienceRole: "PARENT",
+      eventType: "BOOKING_CONFIRMED",
+      title: "Expired Lease",
+      message: "Lease expired and recoverable",
+      idempotencyKey: "LEASE:EXPIRED:OTHER",
+    });
+    const permFailedId = await enqueueBookingNotification({
+      bookingId: created.booking.id,
+      recipientUserId: parent.id,
+      recipientEmail: parent.email,
+      audienceRole: "PARENT",
+      eventType: "BOOKING_CONFIRMED",
+      title: "Permanently Failed Item",
+      message: "Must never be revived by recovery",
+      idempotencyKey: "LEASE:PERM:FAILED",
+    });
+    assert.ok(activeLeaseId && expiredLeaseId && permFailedId);
+
+    const recoveryNow = new Date();
+    const futureLease = new Date(recoveryNow.getTime() + 60_000);
+    const pastLease = new Date(recoveryNow.getTime() - 10_000);
+
+    await mem.db
+      .update(bookingNotificationOutbox)
+      .set({
+        status: "PROCESSING",
+        claimedByWorkerId: "worker-legit-active",
+        claimedAt: recoveryNow,
+        leaseExpiresAt: futureLease,
+      })
+      .where(eq(bookingNotificationOutbox.id, activeLeaseId));
+
+    await mem.db
+      .update(bookingNotificationOutbox)
+      .set({
+        status: "PROCESSING",
+        claimedByWorkerId: "worker-crashed-old",
+        claimedAt: new Date(recoveryNow.getTime() - 90_000),
+        leaseExpiresAt: pastLease,
+      })
+      .where(eq(bookingNotificationOutbox.id, expiredLeaseId));
+
+    await mem.db
+      .update(bookingNotificationOutbox)
+      .set({
+        status: "PERMANENTLY_FAILED",
+        attempts: 5,
+        maxAttempts: 5,
+      })
+      .where(eq(bookingNotificationOutbox.id, permFailedId));
+
+    // Trigger an unexpected DB update error during flushBookingNotificationOutbox claim -> enters catch recovery!
+    mem.setFailNextUpdateOn(bookingNotificationOutbox);
+    const flushErrRes = await flushBookingNotificationOutbox(
+      [activeLeaseId, expiredLeaseId, permFailedId],
+      { workerId: "post-commit-flusher-err", now: recoveryNow }
+    );
+    assert.equal(flushErrRes.deferredForRetry, true);
+
+    const [afterActive] = await mem.db
+      .select()
+      .from(bookingNotificationOutbox)
+      .where(eq(bookingNotificationOutbox.id, activeLeaseId));
+    assert.equal(afterActive?.status, "PROCESSING");
+    assert.equal(afterActive?.claimedByWorkerId, "worker-legit-active");
+    assert.equal(
+      afterActive?.leaseExpiresAt?.getTime(),
+      futureLease.getTime(),
+      "Active lease owned by another worker must NEVER be cleared by unrelated error recovery"
+    );
+
+    const [afterExpired] = await mem.db
+      .select()
+      .from(bookingNotificationOutbox)
+      .where(eq(bookingNotificationOutbox.id, expiredLeaseId));
+    assert.equal(afterExpired?.status, "RETRY_SCHEDULED");
+    assert.equal(afterExpired?.claimedByWorkerId, null);
+
+    const [afterPermFailed] = await mem.db
+      .select()
+      .from(bookingNotificationOutbox)
+      .where(eq(bookingNotificationOutbox.id, permFailedId));
+    assert.equal(
+      afterPermFailed?.status,
+      "PERMANENTLY_FAILED",
+      "PERMANENTLY_FAILED item must NOT be reset to RETRY_SCHEDULED"
+    );
+    console.log("    [PASS] Active lease preserved, expired lease reclaimed, PERMANENTLY_FAILED untouched, and same-row race safe.");
+
     console.log("==================================================================");
-    console.log("ALL PHASE 3.1 NOTIFICATION OUTBOX TESTS PASSED!");
+    console.log("ALL PHASE 3.1 & 3.2 NOTIFICATION OUTBOX TESTS PASSED!");
     console.log("==================================================================");
   } finally {
     setOutboxWorkerHooksForTests(null);
