@@ -139,14 +139,29 @@ export async function getAdminDashboardAnalytics(options?: {
   const userMonthExpr = sql<string>`to_char(date_trunc('month', ${users.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
   const providerMonthExpr = sql<string>`to_char(date_trunc('month', ${providers.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
   const bookingMonthExpr = sql<string>`to_char(date_trunc('month', ${bookings.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
-  const centerMonthExpr = sql<string>`to_char(date_trunc('month', ${centers.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM')`;
+  const liveOccupancyExpr = sql<number>`count(${bookings.id}) filter (where ${bookings.status} = 'CHECKED_IN')::int`;
+
+  // Compute historical active-centre counts per month bucket without distorting
+  // past months using only current listingStatus or pre-verification createdAt:
+  // - Currently ACTIVE centres count starting from COALESCE(verified_at, created_at).
+  // - Previously verified centres later SUSPENDED/INACTIVE remain counted for months
+  //   strictly before their deactivation timestamp (updated_at).
+  const activeCenterCountForMonthEnd = (bucketEnd: Date) =>
+    sql<number>`count(*) filter (where (
+      (${centers.listingStatus} = 'ACTIVE' and coalesce(${centers.verifiedAt}, ${centers.createdAt}) < ${bucketEnd})
+      or (
+        ${centers.listingStatus} in ('SUSPENDED', 'INACTIVE')
+        and ${centers.verifiedAt} is not null
+        and ${centers.verifiedAt} < ${bucketEnd}
+        and ${centers.updatedAt} >= ${bucketEnd}
+      )
+    ))::int`;
 
   const [
     userMonthlyRows,
     providerMonthlyRows,
     bookingMonthlyRows,
-    activeCentersBaselineRows,
-    activeCentersMonthlyRows,
+    historicalActiveCenterRows,
     bookingStatusRows,
     providerRateRows,
     centerUtilRows,
@@ -187,29 +202,14 @@ export async function getAdminDashboardAnalytics(options?: {
       .groupBy(bookingMonthExpr),
     db
       .select({
-        count: sql<number>`count(*)::int`,
+        m0: activeCenterCountForMonthEnd(monthBuckets[0]!.end),
+        m1: activeCenterCountForMonthEnd(monthBuckets[1]!.end),
+        m2: activeCenterCountForMonthEnd(monthBuckets[2]!.end),
+        m3: activeCenterCountForMonthEnd(monthBuckets[3]!.end),
+        m4: activeCenterCountForMonthEnd(monthBuckets[4]!.end),
+        m5: activeCenterCountForMonthEnd(monthBuckets[5]!.end),
       })
-      .from(centers)
-      .where(
-        and(
-          eq(centers.listingStatus, "ACTIVE"),
-          lt(centers.createdAt, windowStart)
-        )
-      ),
-    db
-      .select({
-        monthKey: centerMonthExpr,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(centers)
-      .where(
-        and(
-          eq(centers.listingStatus, "ACTIVE"),
-          gte(centers.createdAt, windowStart),
-          lt(centers.createdAt, windowEnd)
-        )
-      )
-      .groupBy(centerMonthExpr),
+      .from(centers),
     db
       .select({
         status: bookings.status,
@@ -232,10 +232,20 @@ export async function getAdminDashboardAnalytics(options?: {
         name: centers.name,
         city: centers.city,
         approvedCapacity: centers.approvedCapacity,
-        currentOccupancy: centers.currentOccupancy,
+        currentOccupancy: liveOccupancyExpr,
       })
       .from(centers)
-      .orderBy(desc(centers.currentOccupancy), asc(centers.name))
+      .leftJoin(
+        bookings,
+        and(eq(bookings.centerId, centers.id), eq(bookings.status, "CHECKED_IN"))
+      )
+      .groupBy(
+        centers.id,
+        centers.name,
+        centers.city,
+        centers.approvedCapacity
+      )
+      .orderBy(desc(liveOccupancyExpr), asc(centers.name))
       .limit(centerLimit),
   ]);
 
@@ -248,21 +258,24 @@ export async function getAdminDashboardAnalytics(options?: {
   const bookingMonthlyMap = new Map(
     bookingMonthlyRows.map((r) => [r.monthKey, Number(r.count ?? 0)])
   );
-  const activeCenterMonthlyMap = new Map(
-    activeCentersMonthlyRows.map((r) => [r.monthKey, Number(r.count ?? 0)])
-  );
 
-  let cumulativeActiveCenters = Number(activeCentersBaselineRows[0]?.count ?? 0);
-  const monthlyActivity = monthBuckets.map((bucket) => {
-    cumulativeActiveCenters += activeCenterMonthlyMap.get(bucket.key) ?? 0;
-    return {
-      month: bucket.label,
-      userRegistrations: userMonthlyMap.get(bucket.key) ?? 0,
-      providerOnboarding: providerMonthlyMap.get(bucket.key) ?? 0,
-      bookings: bookingMonthlyMap.get(bucket.key) ?? 0,
-      activeCenters: cumulativeActiveCenters,
-    };
-  });
+  const histRow = historicalActiveCenterRows[0];
+  const historicalActiveByMonth = [
+    Number(histRow?.m0 ?? 0),
+    Number(histRow?.m1 ?? 0),
+    Number(histRow?.m2 ?? 0),
+    Number(histRow?.m3 ?? 0),
+    Number(histRow?.m4 ?? 0),
+    Number(histRow?.m5 ?? 0),
+  ];
+
+  const monthlyActivity = monthBuckets.map((bucket, index) => ({
+    month: bucket.label,
+    userRegistrations: userMonthlyMap.get(bucket.key) ?? 0,
+    providerOnboarding: providerMonthlyMap.get(bucket.key) ?? 0,
+    bookings: bookingMonthlyMap.get(bucket.key) ?? 0,
+    activeCenters: historicalActiveByMonth[index] ?? 0,
+  }));
 
   const bookingStatusMap = new Map(
     bookingStatusRows.map((r) => [r.status, Number(r.count ?? 0)])

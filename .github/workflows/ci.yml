@@ -115,6 +115,9 @@ jobs:
       - name: Run Phase 3.2 Booking Reliability, Actor Identity & Maintenance Suite
         run: ./node_modules/.bin/jiti tests/booking-reliability-maintenance.test.ts
 
+      - name: Run Phase 4 Provider Portal Security, Ownership & Operations Suite
+        run: ./node_modules/.bin/jiti tests/provider-portal.test.ts
+
       - name: Apply Drizzle migrations to isolated CI PostgreSQL database
         run: ./node_modules/.bin/drizzle-kit migrate
 

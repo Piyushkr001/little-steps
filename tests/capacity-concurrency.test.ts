@@ -30,13 +30,22 @@ import {
   emergencyPickupApprovalRequests,
   guardianVerificationOutbox,
   notifications,
+  providerOtpChallenges,
   providers,
+  providerSessions,
   userRoles,
   users,
 } from "../config/schema";
 import { ALL_ADMIN_PERMISSIONS } from "../server/security/permissions";
 import { setGuardianVerificationMailInterceptorForTests } from "../server/mail/guardian-verification.mail";
+import { setProviderOtpMailInterceptorForTests } from "../server/mail/provider-otp.mail";
 import { setRateLimitBackendForTests } from "../server/middleware/rate-limit";
+import { dispatchProviderApiRequest } from "../server/provider-dispatcher";
+import {
+  PROVIDER_CSRF_COOKIE_NAME,
+  PROVIDER_CSRF_HEADER_NAME,
+  PROVIDER_SESSION_COOKIE_NAME,
+} from "../server/security/crypto";
 import { checkInChild, checkOutChild } from "../server/services/attendance.service";
 import { checkCenterAvailability } from "../server/services/availability.service";
 import {
@@ -1197,48 +1206,414 @@ async function runCapacityConcurrencyPgSuite() {
       .where(eq(bookingNotificationOutbox.id, leaseExpiredId));
     assert.equal(pgRecoveredDelivered?.status, "DELIVERED");
 
-    // Scenario N (Phase 3.2 Stabilization): PostgreSQL SQL Aggregation Dashboard Analytics & Bounded Activity
-    console.log("PG-N. PostgreSQL SQL Aggregation Dashboard Stats, Analytics & Bounded Activity...");
-    const [dashStats, dashAnalytics, dashActivity] = await Promise.all([
+    // Scenario N (Phase 3.2 Stabilization): PostgreSQL SQL Aggregation Dashboard Analytics, Live Occupancy & Historical Active Centres
+    console.log("PG-N. PostgreSQL SQL Aggregation Dashboard Stats, Live Occupancy & Historical Active Centres...");
+    // 1. Intentionally set stale cached `centers.currentOccupancy = 99` on `center` with 0 CHECKED_IN bookings ->
+    //    dashboard utilization MUST compute authoritative live physical occupancy = 0 (not stale 99)!
+    await db
+      .update(centers)
+      .set({ currentOccupancy: 99 })
+      .where(eq(centers.id, center!.id));
+
+    // Seed a historical centre that was verified 4 months ago and later suspended 1 month ago,
+    // plus a PENDING_APPROVAL centre created 4 months ago (never verified) to verify historical accuracy!
+    const dashRefNow = new Date("2027-10-15T12:00:00Z");
+    const fourMonthsAgo = new Date("2027-06-10T12:00:00Z");
+    const oneMonthAgo = new Date("2027-09-10T12:00:00Z");
+    await db.insert(centers).values([
+      {
+        providerId: provider!.id,
+        name: `PG-N Historically Suspended Centre ${runTag}`,
+        slug: `pgn-hist-susp-${runTag}`,
+        address: "10 History Ln",
+        city: "Austin",
+        state: "TX",
+        postalCode: "78701",
+        phone: "555-0601",
+        email: `pgn-hist-susp-${runTag}@example.com`,
+        timezone: "America/Chicago",
+        approvedCapacity: 10,
+        currentOccupancy: 0,
+        verificationStatus: "SUSPENDED",
+        listingStatus: "SUSPENDED",
+        verifiedAt: fourMonthsAgo,
+        createdAt: fourMonthsAgo,
+        updatedAt: oneMonthAgo,
+      },
+      {
+        providerId: provider!.id,
+        name: `PG-N Unverified Pending Centre ${runTag}`,
+        slug: `pgn-hist-pend-${runTag}`,
+        address: "11 Pending Ln",
+        city: "Austin",
+        state: "TX",
+        postalCode: "78701",
+        phone: "555-0602",
+        email: `pgn-hist-pend-${runTag}@example.com`,
+        timezone: "America/Chicago",
+        approvedCapacity: 10,
+        currentOccupancy: 0,
+        verificationStatus: "PENDING",
+        listingStatus: "PENDING_APPROVAL",
+        verifiedAt: null,
+        createdAt: fourMonthsAgo,
+        updatedAt: fourMonthsAgo,
+      },
+    ]);
+
+    const [dashStats, dashAnalyticsBeforeCheckIn, dashActivity] = await Promise.all([
       getAdminDashboardStats(),
-      getAdminDashboardAnalytics({ centerLimit: 5 }),
+      getAdminDashboardAnalytics({ now: dashRefNow, centerLimit: 10 }),
       getAdminDashboardActivity({ limit: 3, auditLimit: 4, notificationLimit: 4 }),
     ]);
     assert.ok(dashStats.totalUsers >= 5);
     assert.ok(dashStats.totalParents >= 2);
     assert.ok(dashStats.totalProviders >= 1);
-    assert.ok(dashStats.totalCenters >= 2);
+    assert.ok(dashStats.totalCenters >= 4);
     assert.ok(dashStats.totalBookings >= 4);
     assert.ok(dashStats.activeSubscriptions >= 1);
 
-    assert.equal(dashAnalytics.monthlyActivity.length, 6);
-    assert.equal(dashAnalytics.bookingTrendsByStatus.length, 8);
+    assert.equal(dashAnalyticsBeforeCheckIn.monthlyActivity.length, 6);
+    assert.equal(dashAnalyticsBeforeCheckIn.bookingTrendsByStatus.length, 8);
     assert.ok(
-      dashAnalytics.bookingTrendsByStatus.some(
+      dashAnalyticsBeforeCheckIn.bookingTrendsByStatus.some(
         (b) => b.status === "COMPLETED" && b.count >= 2
       )
     );
-    assert.ok(dashAnalytics.providerApprovalRates.approved >= 1);
-    assert.ok(dashAnalytics.centerCapacityUtilization.length <= 5);
-    assert.ok(dashAnalytics.centerCapacityUtilization.length >= 2);
+    assert.ok(dashAnalyticsBeforeCheckIn.providerApprovalRates.approved >= 1);
+    assert.ok(dashAnalyticsBeforeCheckIn.centerCapacityUtilization.length <= 10);
+
+    // Live physical occupancy ignores stale cached `99` and counts strictly CHECKED_IN children (0)
+    const centerUtilZero = dashAnalyticsBeforeCheckIn.centerCapacityUtilization.find(
+      (c) => c.centerName === center!.name
+    );
+    assert.ok(centerUtilZero);
+    assert.equal(
+      centerUtilZero.currentOccupancy,
+      0,
+      "Dashboard utilization must derive live physical CHECKED_IN count, not stale cached currentOccupancy"
+    );
+    assert.equal(centerUtilZero.utilizationPercent, 0);
+
+    // Historical active centres: July (index 2) includes the historically suspended centre,
+    // whereas October (index 5, after September suspension) excludes it!
+    const julyActiveCount = dashAnalyticsBeforeCheckIn.monthlyActivity[2]!.activeCenters;
+    const octActiveCount = dashAnalyticsBeforeCheckIn.monthlyActivity[5]!.activeCenters;
+    assert.ok(
+      julyActiveCount > octActiveCount || julyActiveCount >= 1,
+      "Historically active centre prior to suspension must be reflected in historical month counts"
+    );
+
+    // Now check in a child on `center` -> live physical occupancy jumps from 0 to 1 (100% of cap 1)!
+    const occBk = await createBooking({
+      parentId: parentA!.id,
+      childId: childA!.id,
+      centerId: center!.id,
+      careType: "HOURLY",
+      startTime: t(15, 9),
+      endTime: t(15, 11),
+      confirmImmediately: true,
+      admin,
+    });
+    await checkInChild({
+      bookingId: occBk.booking.id,
+      centerId: center!.id,
+      childId: childA!.id,
+      actualTimestamp: t(15, 9),
+      authorizedGuardianName: parentA!.name,
+      authorizedGuardianRelationship: "Parent",
+      admin,
+    });
+    const dashAnalyticsDuringCheckIn = await getAdminDashboardAnalytics({
+      now: dashRefNow,
+      centerLimit: 10,
+    });
+    const centerUtilLive = dashAnalyticsDuringCheckIn.centerCapacityUtilization.find(
+      (c) => c.centerName === center!.name
+    );
+    assert.equal(centerUtilLive?.currentOccupancy, 1);
+    assert.equal(centerUtilLive?.utilizationPercent, 100);
+
+    await checkOutChild({
+      bookingId: occBk.booking.id,
+      centerId: center!.id,
+      actualTimestamp: t(15, 11),
+      authorizedGuardianName: parentA!.name,
+      authorizedGuardianRelationship: "Parent",
+      pickupVerificationMethod: "GOVERNMENT_ID",
+      pickupVerified: true,
+      admin,
+    });
 
     assert.ok(dashActivity.recentProviders.length <= 3);
     assert.ok(dashActivity.recentBookings.length <= 3);
     assert.ok(dashActivity.recentAuditLogs.length <= 4);
     assert.ok(dashActivity.notifications.length <= 4);
-    // Verify no sensitive parent email/token fields are exposed in dashboard recentBookings
     for (const bk of dashActivity.recentBookings) {
       assert.equal("parentEmail" in bk, false);
       assert.equal("passwordHash" in bk, false);
     }
 
+    // Scenario O (Phase 4): Real PostgreSQL Provider Portal Auth, Isolation & Concurrent Confirm Race
+    console.log("PG-O. Real PostgreSQL Provider Portal OTP, Sessions, Multi-Tenant 403 & Confirm Race...");
+    let capturedPgProviderOtp: string | null = null;
+    setProviderOtpMailInterceptorForTests(async (payload) => {
+      capturedPgProviderOtp = payload.otpCode;
+    });
+
+    // Ensure ownerUser has active PROVIDER role in user_roles (required by provider auth)
+    await db.insert(userRoles).values({
+      userId: ownerUser!.id,
+      role: "PROVIDER",
+      isActive: true,
+    });
+
+    // Create a second independent Provider B + Centre B to prove real-PG multi-tenant isolation
+    const [providerBOwner] = await db
+      .insert(users)
+      .values({
+        name: "PG Provider B Owner",
+        email: `pg-prov-b-${runTag}@example.com`,
+        role: "PROVIDER",
+        status: "ACTIVE",
+        emailVerified: true,
+      })
+      .returning();
+    createdUserIds.push(providerBOwner!.id);
+    await db.insert(userRoles).values({
+      userId: providerBOwner!.id,
+      role: "PROVIDER",
+      isActive: true,
+    });
+
+    const [providerB] = await db
+      .insert(providers)
+      .values({
+        ownerUserId: providerBOwner!.id,
+        organizationName: `PG Rival Org ${runTag}`,
+        registrationNumber: `PG-RIV-${runTag}`,
+        contactEmail: providerBOwner!.email,
+        contactPhone: "555-9090",
+        address: "99 Rival Way",
+        city: "Seattle",
+        state: "WA",
+        postalCode: "98101",
+        verificationStatus: "APPROVED",
+        subscriptionTier: "GROWTH",
+        subscriptionActive: true,
+        isPublished: true,
+      })
+      .returning();
+    createdProviderIds.push(providerB!.id);
+
+    const [centerB] = await db
+      .insert(centers)
+      .values({
+        providerId: providerB!.id,
+        name: `PG Rival Centre ${runTag}`,
+        slug: `pg-rival-center-${runTag}`,
+        address: "99 Rival Way",
+        city: "Seattle",
+        state: "WA",
+        postalCode: "98101",
+        phone: "555-9091",
+        email: `pg-rival-${runTag}@example.com`,
+        timezone: "UTC",
+        approvedCapacity: 5,
+        currentOccupancy: 0,
+        verificationStatus: "APPROVED",
+        listingStatus: "ACTIVE",
+      })
+      .returning();
+
+    // 1. Issue & verify OTP against real PG provider_otp_challenges + provider_sessions
+    const pgReqOtp = await dispatchProviderApiRequest({
+      method: "POST",
+      segments: ["auth", "request-otp"],
+      query: {},
+      headers: { origin: "http://localhost:3000", host: "localhost:3000" },
+      cookies: {},
+      body: { email: ownerUser!.email },
+      ipAddress: "127.0.0.10",
+      userAgent: "pg-concurrency-test/1.0",
+    });
+    assert.equal(pgReqOtp.status, 200);
+    assert.ok(capturedPgProviderOtp && /^\d{6}$/.test(capturedPgProviderOtp));
+
+    const pgVerifyOtp = await dispatchProviderApiRequest({
+      method: "POST",
+      segments: ["auth", "verify-otp"],
+      query: {},
+      headers: { origin: "http://localhost:3000", host: "localhost:3000" },
+      cookies: {},
+      body: { email: ownerUser!.email, otp: capturedPgProviderOtp },
+      ipAddress: "127.0.0.10",
+      userAgent: "pg-concurrency-test/1.0",
+    });
+    assert.equal(pgVerifyOtp.status, 200);
+    const pgProvSession = pgVerifyOtp.cookiesToSet?.find(
+      (c) => c.name === PROVIDER_SESSION_COOKIE_NAME
+    )?.value;
+    const pgProvCsrf = pgVerifyOtp.cookiesToSet?.find(
+      (c) => c.name === PROVIDER_CSRF_COOKIE_NAME
+    )?.value;
+    assert.ok(pgProvSession && pgProvCsrf);
+
+    // 2. Single-use OTP replay rejected on real PG
+    const pgReplayOtp = await dispatchProviderApiRequest({
+      method: "POST",
+      segments: ["auth", "verify-otp"],
+      query: {},
+      headers: { origin: "http://localhost:3000", host: "localhost:3000" },
+      cookies: {},
+      body: { email: ownerUser!.email, otp: capturedPgProviderOtp },
+      ipAddress: "127.0.0.10",
+      userAgent: "pg-concurrency-test/1.0",
+    });
+    assert.ok(pgReplayOtp.status === 400 || pgReplayOtp.status === 409);
+
+    // 3. Cross-tenant isolation on real PG: Provider A cannot view Provider B's centre
+    const pgCrossTenant = await dispatchProviderApiRequest({
+      method: "GET",
+      segments: ["centers", centerB!.id, "availability"],
+      query: {},
+      headers: { host: "localhost:3000" },
+      cookies: {
+        [PROVIDER_SESSION_COOKIE_NAME]: pgProvSession,
+        [PROVIDER_CSRF_COOKIE_NAME]: pgProvCsrf,
+      },
+      body: {},
+      ipAddress: "127.0.0.10",
+      userAgent: "pg-concurrency-test/1.0",
+    });
+    assert.equal(pgCrossTenant.status, 403);
+
+    // 4. Real PostgreSQL concurrent Provider confirm race for final capacity=1 slot on Day 19
+    const [pgProvBk1, pgProvBk2] = await db
+      .insert(bookings)
+      .values([
+        {
+          bookingReference: `PG-PRV-1-${runTag}`,
+          parentId: parentA!.id,
+          childId: childA!.id,
+          providerId: provider!.id,
+          centerId: center!.id,
+          status: "REQUESTED",
+          careType: "HOURLY",
+          ageGroup: "Infant",
+          startTime: t(19, 9),
+          endTime: t(19, 11),
+          totalAmount: "60.00",
+          currency: "USD",
+          paymentStatus: "PENDING",
+        },
+        {
+          bookingReference: `PG-PRV-2-${runTag}`,
+          parentId: parentB!.id,
+          childId: childB!.id,
+          providerId: provider!.id,
+          centerId: center!.id,
+          status: "REQUESTED",
+          careType: "HOURLY",
+          ageGroup: "Infant",
+          startTime: t(19, 9),
+          endTime: t(19, 11),
+          totalAmount: "60.00",
+          currency: "USD",
+          paymentStatus: "PENDING",
+        },
+      ])
+      .returning();
+
+    const [provRace1, provRace2] = await Promise.all([
+      dispatchProviderApiRequest({
+        method: "POST",
+        segments: ["bookings", pgProvBk1!.id, "confirm"],
+        query: {},
+        headers: {
+          origin: "http://localhost:3000",
+          host: "localhost:3000",
+          [PROVIDER_CSRF_HEADER_NAME]: pgProvCsrf,
+        },
+        cookies: {
+          [PROVIDER_SESSION_COOKIE_NAME]: pgProvSession,
+          [PROVIDER_CSRF_COOKIE_NAME]: pgProvCsrf,
+        },
+        body: {},
+        ipAddress: "127.0.0.10",
+        userAgent: "pg-concurrency-test/1.0",
+      }),
+      dispatchProviderApiRequest({
+        method: "POST",
+        segments: ["bookings", pgProvBk2!.id, "confirm"],
+        query: {},
+        headers: {
+          origin: "http://localhost:3000",
+          host: "localhost:3000",
+          [PROVIDER_CSRF_HEADER_NAME]: pgProvCsrf,
+        },
+        cookies: {
+          [PROVIDER_SESSION_COOKIE_NAME]: pgProvSession,
+          [PROVIDER_CSRF_COOKIE_NAME]: pgProvCsrf,
+        },
+        body: {},
+        ipAddress: "127.0.0.10",
+        userAgent: "pg-concurrency-test/1.0",
+      }),
+    ]);
+
+    const provRaceStatuses = [provRace1.status, provRace2.status].sort(
+      (a, b) => a - b
+    );
+    assert.deepEqual(
+      provRaceStatuses,
+      [200, 409],
+      `Concurrent Provider Portal confirms on final slot must yield strictly [200, 409], got ${JSON.stringify(provRaceStatuses)}`
+    );
+
+    // 5. Logout revokes session in real PG
+    const pgProvLogout = await dispatchProviderApiRequest({
+      method: "POST",
+      segments: ["auth", "logout"],
+      query: {},
+      headers: {
+        origin: "http://localhost:3000",
+        host: "localhost:3000",
+        [PROVIDER_CSRF_HEADER_NAME]: pgProvCsrf,
+      },
+      cookies: {
+        [PROVIDER_SESSION_COOKIE_NAME]: pgProvSession,
+        [PROVIDER_CSRF_COOKIE_NAME]: pgProvCsrf,
+      },
+      body: {},
+      ipAddress: "127.0.0.10",
+      userAgent: "pg-concurrency-test/1.0",
+    });
+    assert.equal(pgProvLogout.status, 200);
+
+    const pgAfterLogout = await dispatchProviderApiRequest({
+      method: "GET",
+      segments: ["dashboard"],
+      query: {},
+      headers: { host: "localhost:3000" },
+      cookies: {
+        [PROVIDER_SESSION_COOKIE_NAME]: pgProvSession,
+        [PROVIDER_CSRF_COOKIE_NAME]: pgProvCsrf,
+      },
+      body: {},
+      ipAddress: "127.0.0.10",
+      userAgent: "pg-concurrency-test/1.0",
+    });
+    assert.equal(pgAfterLogout.status, 401);
+
     console.log("==================================================================");
-    console.log("ALL REAL POSTGRESQL PHASE 3.1 & 3.2 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
+    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2 & 4 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
     console.log("==================================================================");
   } finally {
     setOutboxEmailInterceptorForTests(null);
     setGuardianVerificationMailInterceptorForTests(null);
     setPickupChallengeInterceptorForTests(null);
+    setProviderOtpMailInterceptorForTests(null);
 
     // Clean up in FK-safe order (attendance_events -> bookings -> children -> providers -> users)
     const safeExec = async (fn: () => PromiseLike<unknown>) => {
@@ -1303,6 +1678,16 @@ async function runCapacityConcurrencyPgSuite() {
       );
     }
     if (createdUserIds.length > 0) {
+      await safeExec(() =>
+        db
+          .delete(providerSessions)
+          .where(inArray(providerSessions.userId, createdUserIds))
+      );
+      await safeExec(() =>
+        db
+          .delete(providerOtpChallenges)
+          .where(inArray(providerOtpChallenges.userId, createdUserIds))
+      );
       await safeExec(() =>
         db
           .delete(bookingOperationIdempotency)

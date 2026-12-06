@@ -270,6 +270,77 @@ export const providers = pgTable(
   ]
 );
 
+export const providerOtpChallenges = pgTable(
+  "provider_otp_challenges",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    providerId: uuid("provider_id")
+      .notNull()
+      .references(() => providers.id, { onDelete: "cascade" }),
+    email: varchar("email", { length: 255 }).notNull(),
+    otpHash: varchar("otp_hash", { length: 255 }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    resendAvailableAt: timestamp("resend_available_at", {
+      withTimezone: true,
+    }).notNull(),
+    resendCount: integer("resend_count").notNull().default(0),
+    ipAddress: varchar("ip_address", { length: 64 }),
+    userAgent: text("user_agent"),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    invalidatedAt: timestamp("invalidated_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("provider_otp_user_id_idx").on(t.userId),
+    index("provider_otp_provider_id_idx").on(t.providerId),
+    index("provider_otp_email_idx").on(t.email),
+    index("provider_otp_expires_at_idx").on(t.expiresAt),
+    check("provider_otp_attempts_nonneg", sql`${t.attempts} >= 0`),
+    check("provider_otp_max_attempts_pos", sql`${t.maxAttempts} >= 1`),
+  ]
+);
+
+export const providerSessions = pgTable(
+  "provider_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    providerId: uuid("provider_id")
+      .notNull()
+      .references(() => providers.id, { onDelete: "cascade" }),
+    sessionTokenHash: varchar("session_token_hash", { length: 255 })
+      .notNull()
+      .unique(),
+    csrfToken: varchar("csrf_token", { length: 128 }).notNull(),
+    ipAddress: varchar("ip_address", { length: 64 }),
+    userAgent: text("user_agent"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    lastActiveAt: timestamp("last_active_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    revokedReason: varchar("revoked_reason", { length: 255 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    uniqueIndex("provider_sessions_token_hash_idx").on(t.sessionTokenHash),
+    index("provider_sessions_user_id_idx").on(t.userId),
+    index("provider_sessions_provider_id_idx").on(t.providerId),
+    index("provider_sessions_expires_at_idx").on(t.expiresAt),
+  ]
+);
+
 export interface OperatingHoursSchedule {
   [day: string]: {
     open: string;
@@ -1844,6 +1915,8 @@ export type AdminProfile = typeof adminProfiles.$inferSelect;
 export type AdminOtpChallenge = typeof adminOtpChallenges.$inferSelect;
 export type AdminSession = typeof adminSessions.$inferSelect;
 export type Provider = typeof providers.$inferSelect;
+export type ProviderOtpChallenge = typeof providerOtpChallenges.$inferSelect;
+export type ProviderSession = typeof providerSessions.$inferSelect;
 export type Center = typeof centers.$inferSelect;
 export type Caregiver = typeof caregivers.$inferSelect;
 export type VerificationDocument = typeof verificationDocuments.$inferSelect;

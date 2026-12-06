@@ -345,7 +345,7 @@ export async function checkInChild(params: {
         eventType,
         eventTimestamp: now,
         performedBy: params.admin.id,
-        performedByRole: params.admin.role,
+        performedByRole: params.actingProviderId ? "PROVIDER" : params.admin.role,
         authorizedGuardianName: params.authorizedGuardianName.trim(),
         authorizedGuardianRelationship:
           params.authorizedGuardianRelationship.trim(),
@@ -729,7 +729,7 @@ export async function checkOutChild(params: {
         eventType,
         eventTimestamp: now,
         performedBy: params.admin.id,
-        performedByRole: params.admin.role,
+        performedByRole: params.actingProviderId ? "PROVIDER" : params.admin.role,
         authorizedGuardianName: pickupResult.verifiedPersonName,
         authorizedGuardianRelationship: pickupResult.verifiedRelationship,
         pickupVerificationMethod: params.pickupVerificationMethod,

@@ -1,0 +1,682 @@
+import { and, desc, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { db, type DbClientOrTx } from "../../config/db";
+import {
+  providerOtpChallenges,
+  providers,
+  providerSessions,
+  userRoles,
+  users,
+} from "../../config/schema";
+import type { AuthenticatedProvider } from "../../lib/provider/types";
+import { sendProviderOtpEmail } from "../mail/provider-otp.mail";
+import {
+  generateCsrfToken,
+  generateNumericOtp,
+  generateSessionToken,
+  hashProviderOtp,
+  hashProviderSessionToken,
+  OTP_EXPIRY_MINUTES,
+  OTP_MAX_ATTEMPTS,
+  OTP_RESEND_COOLDOWN_SECONDS,
+  PROVIDER_SESSION_TTL_HOURS,
+  verifyProviderOtpHash,
+} from "../security/crypto";
+import { recordAdminAuditLog } from "./audit.service";
+
+export class ProviderAuthError extends Error {
+  statusCode: number;
+  code: string;
+
+  constructor(code: string, message: string, statusCode = 401) {
+    super(message);
+    this.name = "ProviderAuthError";
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
+export interface EligibleProviderRecord {
+  user: typeof users.$inferSelect;
+  provider: typeof providers.$inferSelect;
+}
+
+const UNIFORM_PROVIDER_ELIGIBILITY_MESSAGE =
+  "Access denied. This account is not an approved Little Steps childcare provider.";
+
+const inFlightProviderVerifications = new Set<string>();
+
+/**
+ * Validates all Provider Portal sign-in eligibility rules:
+ * 1. Account exists in `users` with `status === "ACTIVE"`.
+ * 2. Account holds active `PROVIDER` role in both `users` and `user_roles`.
+ * 3. Account owns a registered `providers` organization (`ownerUserId === user.id`).
+ * 4. Provider organization has `verificationStatus === "APPROVED"`.
+ *
+ * Returns uniform public 403 error on denial to prevent account enumeration, while
+ * recording specific denial reason in tamper-evident audit logs.
+ */
+export async function verifyProviderEligibilityByEmail(
+  rawEmail: string,
+  auditContext?: {
+    ipAddress?: string;
+    userAgent?: string;
+    recordRejectionAudit?: boolean;
+  },
+  executor: DbClientOrTx = db
+): Promise<EligibleProviderRecord> {
+  const email = rawEmail.trim().toLowerCase();
+
+  const rejectEligibility = async (
+    internalReason: string,
+    userId?: string | null,
+    providerId?: string | null
+  ): Promise<never> => {
+    if (auditContext?.recordRejectionAudit) {
+      await recordAdminAuditLog({
+        adminUserId: userId ?? null,
+        adminEmail: email || "unknown",
+        action: "UNAUTHORIZED_PROVIDER_ACCESS_ATTEMPT",
+        entityType: "PROVIDER_AUTH",
+        entityId: providerId ?? userId ?? null,
+        summary: `Rejected Provider Portal authentication attempt (${internalReason})`,
+        outcome: "DENIED",
+        newState: { reason: internalReason },
+        ipAddress: auditContext.ipAddress,
+        userAgent: auditContext.userAgent,
+      });
+    }
+    throw new ProviderAuthError(
+      "PROVIDER_ACCESS_DENIED",
+      UNIFORM_PROVIDER_ELIGIBILITY_MESSAGE,
+      403
+    );
+  };
+
+  if (!email || !email.includes("@")) {
+    return rejectEligibility("INVALID_EMAIL_FORMAT");
+  }
+
+  const [userRecord] = await executor
+    .select()
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  if (!userRecord) {
+    return rejectEligibility("ACCOUNT_NOT_FOUND");
+  }
+
+  if (userRecord.status !== "ACTIVE") {
+    return rejectEligibility(
+      `ACCOUNT_STATUS_${userRecord.status}`,
+      userRecord.id
+    );
+  }
+
+  if (userRecord.role !== "PROVIDER") {
+    return rejectEligibility(
+      `NON_PROVIDER_USER_ROLE_${userRecord.role}`,
+      userRecord.id
+    );
+  }
+
+  const activeRoles = await executor
+    .select()
+    .from(userRoles)
+    .where(
+      and(eq(userRoles.userId, userRecord.id), eq(userRoles.isActive, true))
+    );
+
+  const hasActiveProviderRole = activeRoles.some((r) => r.role === "PROVIDER");
+  if (!hasActiveProviderRole) {
+    return rejectEligibility("NO_ACTIVE_PROVIDER_ROLE", userRecord.id);
+  }
+
+  const [providerRecord] = await executor
+    .select()
+    .from(providers)
+    .where(eq(providers.ownerUserId, userRecord.id))
+    .limit(1);
+
+  if (!providerRecord) {
+    return rejectEligibility("PROVIDER_ORGANIZATION_NOT_FOUND", userRecord.id);
+  }
+
+  if (providerRecord.verificationStatus !== "APPROVED") {
+    return rejectEligibility(
+      `PROVIDER_VERIFICATION_${providerRecord.verificationStatus}`,
+      userRecord.id,
+      providerRecord.id
+    );
+  }
+
+  return { user: userRecord, provider: providerRecord };
+}
+
+export async function issueProviderOtpChallenge(params: {
+  email: string;
+  ipAddress?: string;
+  userAgent?: string;
+  isResend?: boolean;
+}): Promise<{
+  email: string;
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+}> {
+  const { user, provider } = await verifyProviderEligibilityByEmail(
+    params.email,
+    {
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      recordRejectionAudit: true,
+    }
+  );
+  const now = new Date();
+
+  const recentChallenges = await db
+    .select()
+    .from(providerOtpChallenges)
+    .where(
+      and(
+        eq(providerOtpChallenges.userId, user.id),
+        isNull(providerOtpChallenges.consumedAt),
+        isNull(providerOtpChallenges.invalidatedAt),
+        gt(providerOtpChallenges.expiresAt, now)
+      )
+    )
+    .orderBy(desc(providerOtpChallenges.createdAt))
+    .limit(1);
+
+  const latestActive = recentChallenges[0];
+  if (latestActive && latestActive.resendAvailableAt > now) {
+    const waitSeconds = Math.ceil(
+      (latestActive.resendAvailableAt.getTime() - now.getTime()) / 1000
+    );
+    throw new ProviderAuthError(
+      "OTP_RESEND_COOLDOWN",
+      `Please wait ${waitSeconds} seconds before requesting another verification code.`,
+      429
+    );
+  }
+
+  const otpCode = generateNumericOtp();
+  const otpHash = hashProviderOtp(user.email, otpCode);
+  const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
+  const resendAvailableAt = new Date(
+    now.getTime() + OTP_RESEND_COOLDOWN_SECONDS * 1000
+  );
+
+  // Invalidate prior active OTP challenges before creating the fresh one
+  await db
+    .update(providerOtpChallenges)
+    .set({ invalidatedAt: now })
+    .where(
+      and(
+        eq(providerOtpChallenges.userId, user.id),
+        isNull(providerOtpChallenges.consumedAt),
+        isNull(providerOtpChallenges.invalidatedAt)
+      )
+    );
+
+  const [createdChallenge] = await db
+    .insert(providerOtpChallenges)
+    .values({
+      userId: user.id,
+      providerId: provider.id,
+      email: user.email,
+      otpHash,
+      expiresAt,
+      attempts: 0,
+      maxAttempts: OTP_MAX_ATTEMPTS,
+      resendAvailableAt,
+      resendCount: params.isResend ? (latestActive?.resendCount ?? 0) + 1 : 0,
+      ipAddress: params.ipAddress ?? null,
+      userAgent: params.userAgent ?? null,
+    })
+    .returning();
+
+  try {
+    await sendProviderOtpEmail({
+      toEmail: user.email,
+      providerName: user.name,
+      organizationName: provider.organizationName,
+      otpCode,
+      ipAddress: params.ipAddress,
+    });
+  } catch (mailErr) {
+    if (createdChallenge) {
+      await db
+        .update(providerOtpChallenges)
+        .set({ invalidatedAt: new Date() })
+        .where(eq(providerOtpChallenges.id, createdChallenge.id))
+        .catch(() => null);
+    }
+    throw mailErr;
+  }
+
+  await recordAdminAuditLog({
+    adminUserId: user.id,
+    adminEmail: user.email,
+    action: params.isResend ? "PROVIDER_OTP_RESENT" : "PROVIDER_OTP_ISSUED",
+    entityType: "PROVIDER_AUTH",
+    entityId: provider.id,
+    summary: `Issued Provider Portal login OTP for ${provider.organizationName}`,
+    outcome: "SUCCESS",
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  return {
+    email: user.email,
+    expiresInSeconds: OTP_EXPIRY_MINUTES * 60,
+    resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+  };
+}
+
+export async function verifyProviderOtpAndCreateSession(params: {
+  email: string;
+  otp: string;
+  ipAddress?: string;
+  userAgent?: string;
+}): Promise<{
+  provider: AuthenticatedProvider;
+  sessionToken: string;
+  csrfToken: string;
+  sessionMaxAgeSeconds: number;
+}> {
+  const { user, provider } = await verifyProviderEligibilityByEmail(
+    params.email,
+    {
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+      recordRejectionAudit: true,
+    }
+  );
+
+  const lockKey = `provider-otp-verify:${user.id}`;
+  if (inFlightProviderVerifications.has(lockKey)) {
+    throw new ProviderAuthError(
+      "OTP_VERIFICATION_IN_PROGRESS",
+      "A verification request is already in progress. Please retry shortly.",
+      409
+    );
+  }
+  inFlightProviderVerifications.add(lockKey);
+
+  try {
+    const now = new Date();
+    const txOutcome = await db.transaction(async (tx) => {
+      const activeList = await tx
+        .select()
+        .from(providerOtpChallenges)
+        .where(
+          and(
+            eq(providerOtpChallenges.userId, user.id),
+            isNull(providerOtpChallenges.consumedAt),
+            isNull(providerOtpChallenges.invalidatedAt)
+          )
+        )
+        .orderBy(desc(providerOtpChallenges.createdAt))
+        .limit(1);
+
+      const challenge = activeList[0];
+      if (!challenge) {
+        return {
+          ok: false as const,
+          error: new ProviderAuthError(
+            "OTP_NOT_FOUND",
+            "No active verification code found. Please request a new code.",
+            400
+          ),
+        };
+      }
+
+      if (challenge.expiresAt <= now) {
+        await tx
+          .update(providerOtpChallenges)
+          .set({ invalidatedAt: now })
+          .where(eq(providerOtpChallenges.id, challenge.id));
+        return {
+          ok: false as const,
+          error: new ProviderAuthError(
+            "OTP_EXPIRED",
+            "Verification code has expired. Please request a new code.",
+            400
+          ),
+        };
+      }
+
+      if (challenge.attempts >= challenge.maxAttempts) {
+        await tx
+          .update(providerOtpChallenges)
+          .set({ invalidatedAt: now })
+          .where(eq(providerOtpChallenges.id, challenge.id));
+        return {
+          ok: false as const,
+          error: new ProviderAuthError(
+            "OTP_MAX_ATTEMPTS_EXCEEDED",
+            "Maximum verification attempts exceeded. Please request a new code.",
+            429
+          ),
+        };
+      }
+
+      const validOtp = verifyProviderOtpHash(
+        user.email,
+        params.otp,
+        challenge.otpHash
+      );
+
+      if (!validOtp) {
+        const [incremented] = await tx
+          .update(providerOtpChallenges)
+          .set({
+            attempts: sql`${providerOtpChallenges.attempts} + 1`,
+          })
+          .where(
+            and(
+              eq(providerOtpChallenges.id, challenge.id),
+              isNull(providerOtpChallenges.consumedAt),
+              isNull(providerOtpChallenges.invalidatedAt)
+            )
+          )
+          .returning();
+
+        const nextAttempts = incremented?.attempts ?? challenge.attempts + 1;
+        const locked = nextAttempts >= challenge.maxAttempts;
+        if (locked) {
+          await tx
+            .update(providerOtpChallenges)
+            .set({ invalidatedAt: now })
+            .where(eq(providerOtpChallenges.id, challenge.id));
+        }
+
+        await recordAdminAuditLog(
+          {
+            adminUserId: user.id,
+            adminEmail: user.email,
+            action: "PROVIDER_OTP_VERIFICATION_FAILED",
+            entityType: "PROVIDER_AUTH",
+            entityId: provider.id,
+            summary: locked
+              ? `Provider OTP locked after ${nextAttempts} failed attempts for ${provider.organizationName}`
+              : `Invalid Provider OTP attempt (${nextAttempts}/${challenge.maxAttempts})`,
+            outcome: "DENIED",
+            ipAddress: params.ipAddress,
+            userAgent: params.userAgent,
+          },
+          tx
+        );
+
+        return {
+          ok: false as const,
+          error: new ProviderAuthError(
+            locked ? "OTP_MAX_ATTEMPTS_EXCEEDED" : "INVALID_OTP",
+            locked
+              ? "Maximum verification attempts exceeded. Please request a new code."
+              : `Invalid verification code. ${Math.max(0, challenge.maxAttempts - nextAttempts)} attempts remaining.`,
+            locked ? 429 : 400
+          ),
+        };
+      }
+
+      // Single-use atomic consumption guard
+      const consumedRows = await tx
+        .update(providerOtpChallenges)
+        .set({ consumedAt: now })
+        .where(
+          and(
+            eq(providerOtpChallenges.id, challenge.id),
+            isNull(providerOtpChallenges.consumedAt),
+            isNull(providerOtpChallenges.invalidatedAt),
+            gt(providerOtpChallenges.expiresAt, now),
+            lt(providerOtpChallenges.attempts, challenge.maxAttempts)
+          )
+        )
+        .returning({ id: providerOtpChallenges.id });
+
+      if (consumedRows.length === 0) {
+        return {
+          ok: false as const,
+          error: new ProviderAuthError(
+            "OTP_ALREADY_CONSUMED",
+            "This verification code has already been used or invalidated.",
+            409
+          ),
+        };
+      }
+
+      const rawSessionToken = generateSessionToken();
+      const sessionTokenHash = hashProviderSessionToken(rawSessionToken);
+      const csrfToken = generateCsrfToken();
+      const sessionMaxAgeSeconds = PROVIDER_SESSION_TTL_HOURS * 60 * 60;
+      const sessionExpiresAt = new Date(
+        now.getTime() + sessionMaxAgeSeconds * 1000
+      );
+
+      const [createdSession] = await tx
+        .insert(providerSessions)
+        .values({
+          userId: user.id,
+          providerId: provider.id,
+          sessionTokenHash,
+          csrfToken,
+          ipAddress: params.ipAddress ?? null,
+          userAgent: params.userAgent ?? null,
+          expiresAt: sessionExpiresAt,
+          lastActiveAt: now,
+        })
+        .returning();
+
+      await tx
+        .update(users)
+        .set({ lastLoginAt: now, updatedAt: now })
+        .where(eq(users.id, user.id));
+
+      await recordAdminAuditLog(
+        {
+          adminUserId: user.id,
+          adminEmail: user.email,
+          action: "PROVIDER_LOGIN_SUCCEEDED",
+          entityType: "PROVIDER_AUTH",
+          entityId: provider.id,
+          summary: `Provider user authenticated for ${provider.organizationName}`,
+          outcome: "SUCCESS",
+          ipAddress: params.ipAddress,
+          userAgent: params.userAgent,
+        },
+        tx
+      );
+
+      return {
+        ok: true as const,
+        session: createdSession!,
+        rawSessionToken,
+        csrfToken,
+        sessionMaxAgeSeconds,
+        sessionExpiresAt,
+      };
+    });
+
+    if (!txOutcome.ok) {
+      throw txOutcome.error;
+    }
+
+    const authenticatedProvider: AuthenticatedProvider = {
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      phone: user.phone,
+      status: user.status,
+      providerId: provider.id,
+      organizationName: provider.organizationName,
+      registrationNumber: provider.registrationNumber,
+      verificationStatus: provider.verificationStatus,
+      subscriptionTier: provider.subscriptionTier,
+      subscriptionActive: provider.subscriptionActive,
+      isPublished: provider.isPublished,
+      sessionId: txOutcome.session.id,
+      csrfToken: txOutcome.csrfToken,
+      lastLoginAt: now.toISOString(),
+      sessionExpiresAt: txOutcome.sessionExpiresAt.toISOString(),
+    };
+
+    return {
+      provider: authenticatedProvider,
+      sessionToken: txOutcome.rawSessionToken,
+      csrfToken: txOutcome.csrfToken,
+      sessionMaxAgeSeconds: txOutcome.sessionMaxAgeSeconds,
+    };
+  } finally {
+    inFlightProviderVerifications.delete(lockKey);
+  }
+}
+
+/**
+ * Validates a Provider Portal session cookie against `provider_sessions`, live `users`,
+ * active `user_roles`, and approved `providers` state.
+ * Never authenticates admin sessions or suspended/unapproved providers.
+ */
+export async function validateProviderSessionToken(
+  rawSessionToken?: string | null
+): Promise<AuthenticatedProvider | null> {
+  if (!rawSessionToken || rawSessionToken.trim().length < 16) {
+    return null;
+  }
+
+  let tokenHash: string;
+  try {
+    tokenHash = hashProviderSessionToken(rawSessionToken.trim());
+  } catch {
+    return null;
+  }
+
+  const now = new Date();
+  const [session] = await db
+    .select()
+    .from(providerSessions)
+    .where(
+      and(
+        eq(providerSessions.sessionTokenHash, tokenHash),
+        isNull(providerSessions.revokedAt),
+        gt(providerSessions.expiresAt, now)
+      )
+    )
+    .limit(1);
+
+  if (!session) {
+    return null;
+  }
+
+  const [userRows, roleRows, providerRows] = await Promise.all([
+    db.select().from(users).where(eq(users.id, session.userId)).limit(1),
+    db
+      .select()
+      .from(userRoles)
+      .where(
+        and(eq(userRoles.userId, session.userId), eq(userRoles.isActive, true))
+      ),
+    db
+      .select()
+      .from(providers)
+      .where(
+        and(
+          eq(providers.id, session.providerId),
+          eq(providers.ownerUserId, session.userId)
+        )
+      )
+      .limit(1),
+  ]);
+
+  const user = userRows[0];
+  const provider = providerRows[0];
+  const hasProviderRole = roleRows.some((r) => r.role === "PROVIDER");
+
+  if (
+    !user ||
+    user.status !== "ACTIVE" ||
+    user.role !== "PROVIDER" ||
+    !hasProviderRole ||
+    !provider ||
+    provider.verificationStatus !== "APPROVED"
+  ) {
+    return null;
+  }
+
+  // Throttle lastActiveAt writes (every 5 minutes)
+  if (now.getTime() - session.lastActiveAt.getTime() > 5 * 60 * 1000) {
+    await db
+      .update(providerSessions)
+      .set({ lastActiveAt: now })
+      .where(eq(providerSessions.id, session.id))
+      .catch(() => null);
+  }
+
+  return {
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    phone: user.phone,
+    status: user.status,
+    providerId: provider.id,
+    organizationName: provider.organizationName,
+    registrationNumber: provider.registrationNumber,
+    verificationStatus: provider.verificationStatus,
+    subscriptionTier: provider.subscriptionTier,
+    subscriptionActive: provider.subscriptionActive,
+    isPublished: provider.isPublished,
+    sessionId: session.id,
+    csrfToken: session.csrfToken,
+    lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
+    sessionExpiresAt: session.expiresAt.toISOString(),
+  };
+}
+
+export async function revokeProviderSession(params: {
+  rawSessionToken?: string | null;
+  reason?: string;
+  ipAddress?: string;
+  userAgent?: string;
+}): Promise<void> {
+  if (!params.rawSessionToken) return;
+  let tokenHash: string;
+  try {
+    tokenHash = hashProviderSessionToken(params.rawSessionToken.trim());
+  } catch {
+    return;
+  }
+
+  const now = new Date();
+  const [revoked] = await db
+    .update(providerSessions)
+    .set({
+      revokedAt: now,
+      revokedReason: params.reason ?? "PROVIDER_LOGOUT",
+    })
+    .where(
+      and(
+        eq(providerSessions.sessionTokenHash, tokenHash),
+        isNull(providerSessions.revokedAt)
+      )
+    )
+    .returning();
+
+  if (revoked) {
+    const [u] = await db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, revoked.userId))
+      .limit(1);
+    await recordAdminAuditLog({
+      adminUserId: revoked.userId,
+      adminEmail: u?.email ?? "provider",
+      action: "PROVIDER_LOGOUT",
+      entityType: "PROVIDER_AUTH",
+      entityId: revoked.providerId,
+      summary: `Revoked Provider Portal session (${params.reason ?? "PROVIDER_LOGOUT"})`,
+      outcome: "SUCCESS",
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    });
+  }
+}

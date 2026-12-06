@@ -1,0 +1,39 @@
+name: Little Steps Scheduled Maintenance
+
+on:
+  schedule:
+    # Runs every 15 minutes when repository secrets are configured.
+    # Invokes the authenticated POST /api/v1/internal/maintenance/run endpoint.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-maintenance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger authenticated booking & notification maintenance cycle
+        env:
+          APP_MAINTENANCE_URL: ${{ secrets.APP_MAINTENANCE_URL }}
+          CRON_MAINTENANCE_SECRET: ${{ secrets.CRON_MAINTENANCE_SECRET }}
+        run: |
+          if [ -z "$APP_MAINTENANCE_URL" ] || [ -z "$CRON_MAINTENANCE_SECRET" ]; then
+            echo "SKIPPED: Set APP_MAINTENANCE_URL (https://<prod-domain>) and CRON_MAINTENANCE_SECRET repository secrets to activate scheduled maintenance."
+            exit 0
+          fi
+
+          BASE_URL="${APP_MAINTENANCE_URL%/}"
+          HTTP_STATUS=$(curl -sS -o /tmp/maint_response.json -w "%{http_code}" \
+            -X POST "${BASE_URL}/api/v1/internal/maintenance/run" \
+            -H "Authorization: Bearer ${CRON_MAINTENANCE_SECRET}" \
+            -H "Accept: application/json" \
+            --max-time 60)
+
+          echo "Maintenance endpoint returned HTTP ${HTTP_STATUS}"
+          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            cat /tmp/maint_response.json
+            echo ""
+            exit 1
+          fi

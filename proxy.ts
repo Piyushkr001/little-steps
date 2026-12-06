@@ -1,7 +1,14 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { ADMIN_SESSION_COOKIE_NAME } from "@/server/security/crypto";
+import {
+  ADMIN_SESSION_COOKIE_NAME,
+  PROVIDER_SESSION_COOKIE_NAME,
+} from "@/server/security/crypto";
 
 const PUBLIC_ADMIN_PATHS = new Set(["/admin/login", "/admin/verify-otp"]);
+const PUBLIC_PROVIDER_PATHS = new Set([
+  "/provider/login",
+  "/provider/verify-otp",
+]);
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -21,9 +28,33 @@ export function proxy(request: NextRequest) {
     }
   }
 
+  if (pathname === "/provider") {
+    const providerCookie = request.cookies.get(
+      PROVIDER_SESSION_COOKIE_NAME
+    )?.value;
+    const destination = providerCookie
+      ? "/provider/dashboard"
+      : "/provider/login";
+    return NextResponse.redirect(new URL(destination, request.url));
+  }
+
+  if (
+    pathname.startsWith("/provider/") &&
+    !PUBLIC_PROVIDER_PATHS.has(pathname)
+  ) {
+    const providerCookie = request.cookies.get(
+      PROVIDER_SESSION_COOKIE_NAME
+    )?.value;
+    if (!providerCookie) {
+      const loginUrl = new URL("/provider/login", request.url);
+      loginUrl.searchParams.set("redirect", pathname);
+      return NextResponse.redirect(loginUrl);
+    }
+  }
+
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: ["/admin", "/admin/:path*"],
+  matcher: ["/admin", "/admin/:path*", "/provider", "/provider/:path*"],
 };

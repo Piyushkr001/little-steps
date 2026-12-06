@@ -4,6 +4,11 @@ export const ADMIN_SESSION_COOKIE_NAME = "ls_admin_session";
 export const ADMIN_CSRF_COOKIE_NAME = "ls_admin_csrf";
 export const ADMIN_CSRF_HEADER_NAME = "x-csrf-token";
 
+export const PROVIDER_SESSION_COOKIE_NAME = "ls_provider_session";
+export const PROVIDER_CSRF_COOKIE_NAME = "ls_provider_csrf";
+export const PROVIDER_CSRF_HEADER_NAME = "x-csrf-token";
+export const PROVIDER_SESSION_TTL_HOURS = 12;
+
 export const OTP_EXPIRY_MINUTES = Number(
   process.env.ADMIN_OTP_EXPIRY_MINUTES || 5
 );
@@ -164,6 +169,50 @@ export function hashSessionToken(rawToken: string): string {
   return crypto
     .createHmac("sha256", getAdminSessionSecretKey())
     .update(`session:${rawToken}`)
+    .digest("hex");
+}
+
+/**
+ * Computes a domain-separated HMAC-SHA256 hash of a Provider Portal OTP bound to
+ * the normalized email address. Never collides with Admin Portal OTP hashes.
+ */
+export function hashProviderOtp(email: string, otp: string): string {
+  const normalizedEmail = email.trim().toLowerCase();
+  return crypto
+    .createHmac("sha256", getOtpHmacSecretKey())
+    .update(`provider-otp:${normalizedEmail}:${otp.trim()}`)
+    .digest("hex");
+}
+
+/**
+ * Timing-safe verification of a Provider Portal OTP against its stored HMAC digest.
+ */
+export function verifyProviderOtpHash(
+  email: string,
+  candidateOtp: string,
+  storedHash: string
+): boolean {
+  if (!candidateOtp || !storedHash || !/^[0-9a-fA-F]{64}$/.test(storedHash)) {
+    return false;
+  }
+  const computed = hashProviderOtp(email, candidateOtp);
+  const a = Buffer.from(computed, "hex");
+  const b = Buffer.from(storedHash, "hex");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Computes a domain-separated HMAC-SHA256 hash for a Provider Portal session token.
+ * Domain separation guarantees provider cookies cannot impersonate admin sessions.
+ */
+export function hashProviderSessionToken(rawToken: string): string {
+  if (!rawToken || typeof rawToken !== "string") {
+    throw new AdminCryptoSecretError("Session token must be a non-empty string.");
+  }
+  return crypto
+    .createHmac("sha256", getAdminSessionSecretKey())
+    .update(`provider-session:${rawToken}`)
     .digest("hex");
 }
 

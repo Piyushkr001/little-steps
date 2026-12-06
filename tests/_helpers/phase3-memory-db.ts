@@ -27,9 +27,12 @@ import {
   guardianVerificationOutbox,
   notifications,
   platformSettings,
+  providerOtpChallenges,
   providers,
+  providerSessions,
   userRoles,
   users,
+  verificationDocuments,
 } from "../../config/schema";
 import type { AuthenticatedAdmin } from "../../lib/admin/types";
 import { ALL_ADMIN_PERMISSIONS } from "../../server/security/permissions";
@@ -195,7 +198,10 @@ export function createPhase3MemoryDb() {
     [adminProfiles, []],
     [adminOtpChallenges, []],
     [adminSessions, []],
+    [providerOtpChallenges, []],
+    [providerSessions, []],
     [providers, []],
+    [verificationDocuments, []],
     [centers, []],
     [caregivers, []],
     [children, []],
@@ -556,6 +562,36 @@ export function createPhase3MemoryDb() {
               rec.leaseExpiresAt ??= null;
               rec.deliveredAt ??= null;
               rec.lastError ??= null;
+            } else if (table === providerOtpChallenges) {
+              rec.attempts ??= 0;
+              rec.maxAttempts ??= 5;
+              rec.resendCount ??= 0;
+              rec.consumedAt ??= null;
+              rec.invalidatedAt ??= null;
+              rec.ipAddress ??= null;
+              rec.userAgent ??= null;
+            } else if (table === providerSessions) {
+              rec.revokedAt ??= null;
+              rec.revokedReason ??= null;
+              rec.ipAddress ??= null;
+              rec.userAgent ??= null;
+              rec.lastActiveAt ??= now;
+              const dupTok = getRows(providerSessions).some(
+                (r) => r.sessionTokenHash === rec.sessionTokenHash
+              );
+              if (dupTok) {
+                const pgErr = Object.assign(
+                  new Error(
+                    "duplicate key value violates unique constraint provider_sessions_token_hash_idx"
+                  ),
+                  { code: "23505" }
+                );
+                return {
+                  returning: () => Promise.reject(pgErr),
+                  then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
+                    Promise.reject(pgErr).then(undefined, fail),
+                };
+              }
             } else if (table === notifications) {
               rec.sourceOutboxId ??= null;
               if (rec.sourceOutboxId) {

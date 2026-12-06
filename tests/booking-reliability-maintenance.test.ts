@@ -5,6 +5,7 @@ import {
   GET as maintenanceRouteGet,
   POST as maintenanceRoutePost,
 } from "../app/api/v1/internal/maintenance/run/route";
+import { buildMaintenanceCliReport, runMaintenanceCli } from "../scripts/run-maintenance";
 import { setDatabaseInstanceForTests } from "../config/db";
 import {
   bookingAllocations,
@@ -702,15 +703,24 @@ async function runBookingReliabilityMaintenanceSuite() {
       assert.ok(partialRes.telemetry.lastFailureAt);
       assert.ok(partialRes.telemetry.lastErrorSummary);
 
-      // Subsequent cycle recovers cleanly and clears lastErrorSummary!
-      const recoveryRes = await runScheduledMaintenanceCycle({
-        triggerSource: "SERVICE_CRON",
-      });
-      assert.equal(recoveryRes.executed, true);
-      assert.equal(recoveryRes.partialFailure, false);
-      assert.equal(recoveryRes.stepErrors.length, 0);
-      assert.equal(recoveryRes.telemetry.lastErrorSummary, null);
-      console.log("    [PASS] Vercel GET/POST maintenance auth, overlap skip, partial failure telemetry, and clean recovery verified.");
+      // Verify CLI report returns ok: false + exitCode: 1 + sanitized stepErrors on partialFailure
+      const cliPartial = buildMaintenanceCliReport(partialRes);
+      assert.equal(cliPartial.ok, false);
+      assert.equal(cliPartial.exitCode, 1);
+      assert.equal(cliPartial.payload.ok, false);
+      assert.equal(cliPartial.payload.partialFailure, true);
+      assert.ok(Array.isArray(cliPartial.payload.stepErrors));
+      assert.ok(cliPartial.payload.outbox !== undefined);
+
+      // Subsequent cycle recovers cleanly and CLI reports ok: true + exitCode: 0!
+      const cliClean = await runMaintenanceCli(runScheduledMaintenanceCycle);
+      assert.equal(cliClean.ok, true);
+      assert.equal(cliClean.exitCode, 0);
+      assert.equal(cliClean.payload.ok, true);
+      assert.equal(cliClean.payload.partialFailure, false);
+      const statusAfterCli = await getScheduledMaintenanceStatus();
+      assert.equal(statusAfterCli.lastErrorSummary, null);
+      console.log("    [PASS] Vercel GET/POST maintenance auth, overlap skip, CLI partial-failure exit code, and clean recovery verified.");
     } finally {
       if (origCronSecret === undefined) delete process.env.CRON_SECRET;
       else process.env.CRON_SECRET = origCronSecret;
