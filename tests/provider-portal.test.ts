@@ -24,6 +24,12 @@ import {
   users,
 } from "../config/schema";
 import { dispatchAdminApiRequest } from "../server/dispatcher";
+import {
+  buildFooterLinks,
+  buildNavbarLinks,
+  GUEST_PUBLIC_NAV_SESSION,
+  isPortalChromeHiddenPath,
+} from "../lib/navigation/public-nav";
 import { setBookingEmailInterceptorForTests } from "../server/services/booking-notifications.service";
 import { setProviderOtpMailInterceptorForTests } from "../server/mail/provider-otp.mail";
 import {
@@ -1579,9 +1585,59 @@ async function runProviderPortalSuite() {
     });
     assert.equal(expiredSessRes.status, 401, "Expired session must fail with 401");
 
+    // PA4: Conditional Public Navbar/Footer Link Resolution & Chrome Isolation
+    assert.equal(isPortalChromeHiddenPath("/provider/dashboard"), true);
+    assert.equal(isPortalChromeHiddenPath("/provider/login"), true);
+    assert.equal(isPortalChromeHiddenPath("/admin/dashboard"), true);
+    assert.equal(isPortalChromeHiddenPath("/guardian/confirm-pickup"), true);
+    assert.equal(isPortalChromeHiddenPath("/"), false);
+
+    const guestNav = buildNavbarLinks(GUEST_PUBLIC_NAV_SESSION);
+    assert.equal(guestNav.primaryAction.href, "/provider/login");
+    assert.equal(guestNav.secondaryAction.href, "/admin/login");
+    const guestFooter = buildFooterLinks(GUEST_PUBLIC_NAV_SESSION);
+    assert.equal(guestFooter.ctaPrimary.href, "/provider/login");
+    assert.equal(guestFooter.ctaSecondary.href, "/admin/login");
+
+    const providerNav = buildNavbarLinks({
+      isProviderSignedIn: true,
+      providerOrgName: "Sunrise Childcare Group",
+      isAdminSignedIn: false,
+      adminName: null,
+    });
+    assert.equal(providerNav.primaryAction.href, "/provider/dashboard");
+    assert.equal(providerNav.secondaryAction.href, "/provider/centers");
+    assert.ok(providerNav.navLinks.some((l) => l.href === "/provider/attendance"));
+    const providerFooter = buildFooterLinks({
+      isProviderSignedIn: true,
+      providerOrgName: "Sunrise Childcare Group",
+      isAdminSignedIn: false,
+      adminName: null,
+    });
+    assert.equal(providerFooter.ctaPrimary.href, "/provider/dashboard");
+    assert.equal(providerFooter.ctaSecondary.href, "/provider/bookings");
+
+    const adminNav = buildNavbarLinks({
+      isProviderSignedIn: false,
+      providerOrgName: null,
+      isAdminSignedIn: true,
+      adminName: "Super Ops Admin",
+    });
+    assert.equal(adminNav.primaryAction.href, "/admin/dashboard");
+    assert.equal(adminNav.secondaryAction.href, "/provider/login");
+    const adminFooter = buildFooterLinks({
+      isProviderSignedIn: false,
+      providerOrgName: null,
+      isAdminSignedIn: true,
+      adminName: "Super Ops Admin",
+    });
+    assert.equal(adminFooter.ctaPrimary.href, "/admin/dashboard");
+    assert.equal(adminFooter.ctaSecondary.href, "/admin/verifications");
+
     console.log("  ✓ PA1 Provider OTP auth, denials, lockout, cooldown, revocation & logout verified");
     console.log("  ✓ PA2 Admin/Provider isolation, CSRF/Origin & 14 cross-tenant 403 guards verified");
     console.log("  ✓ PA3 Scoped ops, capacity enforcement, attendance, & emergency override block verified");
+    console.log("  ✓ PA4 Conditional Navbar/Footer portal links & chrome isolation verified");
     console.log("==================================================================");
     console.log("ALL PHASE 4 PROVIDER PORTAL TESTS PASSED.");
     console.log("==================================================================");

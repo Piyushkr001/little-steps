@@ -1,10 +1,7 @@
 import type { Metadata } from "next";
 import { Exo_2 } from "next/font/google";
-import { Suspense } from "react";
 import "./globals.css";
-import Navbar from "./_shared/Navbar";
-import Footer from "./_shared/Footer";
-import { PublicChromeGuard } from "./_shared/PublicChromeGuard";
+import { PublicFooterSlot, PublicNavbarSlot } from "./_shared/PublicChrome";
 import { ThemeProvider } from "@/components/theme-provider";
 
 const exo2 = Exo_2({
@@ -31,15 +28,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           enableSystem
           disableTransitionOnChange
         >
-          <Suspense fallback={null}>
-            <Navbar />
-          </Suspense>
+          <PublicNavbarSlot />
           <div className="flex flex-1 flex-col">{children}</div>
-          <Suspense fallback={null}>
-            <PublicChromeGuard>
-              <Footer />
-            </PublicChromeGuard>
-          </Suspense>
+          <PublicFooterSlot />
         </ThemeProvider>
       </body>
     </html>

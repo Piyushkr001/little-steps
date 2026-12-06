@@ -1,6 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
+import { isPortalChromeHiddenPath } from "@/lib/navigation/public-nav";
 
 export function PublicChromeGuard({
   children,
@@ -8,7 +9,7 @@ export function PublicChromeGuard({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  if (pathname?.startsWith("/admin")) {
+  if (isPortalChromeHiddenPath(pathname)) {
     return null;
   }
   return <>{children}</>;

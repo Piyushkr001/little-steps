@@ -138,7 +138,10 @@ export default function Hero() {
                         </div>
 
                         {/* Trust Highlights */}
-                        <div className="mt-9 flex flex-wrap items-center gap-y-3">
+                        <div
+                            id="trust"
+                            className="mt-9 flex scroll-mt-24 flex-wrap items-center gap-y-3"
+                        >
                             {TRUST_BADGES.map((badge, index) => {
                                 const Icon = badge.icon;
                                 const isLast = index === TRUST_BADGES.length - 1;
@@ -175,7 +178,10 @@ export default function Hero() {
                 </div>
 
                 {/* Bottom Feature Cards */}
-                <div className="mt-10 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:mt-12 lg:grid-cols-4 lg:gap-5">
+                <div
+                    id="features"
+                    className="mt-10 grid scroll-mt-24 grid-cols-1 gap-4 sm:grid-cols-2 lg:mt-12 lg:grid-cols-4 lg:gap-5"
+                >
                     {FEATURE_CARDS.map((card) => {
                         const Icon = card.icon;
                         return (
