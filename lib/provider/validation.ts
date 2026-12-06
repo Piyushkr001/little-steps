@@ -30,6 +30,67 @@ export const providerVerifyOtpSchema = z.object({
     .regex(/^\d{6}$/, "Verification code must be a 6-digit number."),
 });
 
+export const providerRegisterSchema = z
+  .object({
+    ownerName: z
+      .string()
+      .trim()
+      .min(2, "Owner full name must be at least 2 characters.")
+      .max(255),
+    email: z
+      .string()
+      .trim()
+      .email("Please enter a valid email address (e.g. yourname@gmail.com).")
+      .max(255),
+    contactEmail: z
+      .union([
+        z.literal(""),
+        z
+          .string()
+          .trim()
+          .email("Contact email must be a valid email address.")
+          .max(255),
+      ])
+      .optional(),
+    contactPhone: z
+      .string()
+      .trim()
+      .min(5, "Contact phone must be at least 5 characters.")
+      .max(50),
+    organizationName: z
+      .string()
+      .trim()
+      .min(2, "Organization name must be at least 2 characters.")
+      .max(255),
+    registrationNumber: z
+      .string()
+      .trim()
+      .min(3, "Registration or license number must be at least 3 characters.")
+      .max(100),
+    taxId: z.string().trim().max(100).optional().nullable(),
+    website: z
+      .union([
+        z.literal(""),
+        z
+          .string()
+          .trim()
+          .url("Website must be a valid http:// or https:// URL.")
+          .max(255),
+      ])
+      .optional()
+      .nullable(),
+    address: z
+      .string()
+      .trim()
+      .min(5, "Street address must be at least 5 characters.")
+      .max(500),
+    city: z.string().trim().min(2, "City is required.").max(120),
+    state: z.string().trim().min(2, "State/Province is required.").max(120),
+    postalCode: z.string().trim().min(3, "Postal code is required.").max(30),
+    yearsInOperation: z.number().int().min(0).max(200).optional().default(1),
+  })
+  .strict();
+
 export const providerUpdateProfileSchema = z.object({
   contactEmail: z
     .string()

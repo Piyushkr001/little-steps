@@ -868,3 +868,87 @@ export const executeBookingReconciliationSchema = z
       .max(500),
   })
   .strict();
+
+export const adminCreateProviderSchema = z
+  .object({
+    ownerName: z
+      .string()
+      .trim()
+      .min(2, "Owner full name must be at least 2 characters.")
+      .max(255),
+    email: z
+      .string()
+      .trim()
+      .email("Please enter a valid email address (e.g. yourname@gmail.com).")
+      .max(255),
+    contactEmail: z
+      .union([
+        z.literal(""),
+        z
+          .string()
+          .trim()
+          .email("Contact email must be a valid email address.")
+          .max(255),
+      ])
+      .optional(),
+    contactPhone: z
+      .string()
+      .trim()
+      .min(5, "Contact phone must be at least 5 characters.")
+      .max(50),
+    organizationName: z
+      .string()
+      .trim()
+      .min(2, "Organization name must be at least 2 characters.")
+      .max(255),
+    registrationNumber: z
+      .string()
+      .trim()
+      .min(3, "Registration or license number must be at least 3 characters.")
+      .max(100),
+    taxId: z.string().trim().max(100).optional().nullable(),
+    website: z
+      .union([
+        z.literal(""),
+        z
+          .string()
+          .trim()
+          .url("Website must be a valid http:// or https:// URL.")
+          .max(255),
+      ])
+      .optional()
+      .nullable(),
+    address: z
+      .string()
+      .trim()
+      .min(5, "Street address must be at least 5 characters.")
+      .max(500),
+    city: z.string().trim().min(2, "City is required.").max(120),
+    state: z.string().trim().min(2, "State/Province is required.").max(120),
+    postalCode: z.string().trim().min(3, "Postal code is required.").max(30),
+    yearsInOperation: z.number().int().min(0).max(200).optional().default(1),
+    subscriptionTier: z
+      .enum(["STANDARD", "PRO_CARE", "ENTERPRISE_24X7"])
+      .optional()
+      .default("STANDARD"),
+    initialVerificationStatus: z
+      .enum(["PENDING", "APPROVED"])
+      .optional()
+      .default("PENDING"),
+    approvalReason: z.string().trim().max(500).optional(),
+    isPublished: z.boolean().optional().default(false),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (
+      val.initialVerificationStatus === "APPROVED" &&
+      (!val.approvalReason || val.approvalReason.trim().length < 5)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["approvalReason"],
+        message:
+          "An audit reason of at least 5 characters is required when provisioning a provider as APPROVED.",
+      });
+    }
+  });

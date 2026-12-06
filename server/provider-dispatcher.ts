@@ -10,6 +10,7 @@ import {
   providerConfirmBookingSchema,
   providerCreateCaregiverSchema,
   providerCreateShiftSchema,
+  providerRegisterSchema,
   providerRejectBookingSchema,
   providerRequestOtpSchema,
   providerRescheduleBookingSchema,
@@ -38,6 +39,7 @@ import { AdminAuthError } from "./services/admin-auth.service";
 import {
   issueProviderOtpChallenge,
   ProviderAuthError,
+  registerProviderApplication,
   revokeProviderSession,
   validateProviderSessionToken,
   verifyProviderOtpAndCreateSession,
@@ -239,8 +241,57 @@ export async function dispatchProviderApiRequest(
 
   try {
     // ==========================================
-    // 1. Provider OTP Auth Endpoints
+    // 1. Provider Registration & OTP Auth Endpoints
     // ==========================================
+
+    if (routeKey === "POST /auth/register") {
+      if (!validateMutationOrigin(req)) {
+        throw new ProviderAuthError(
+          "CSRF_ORIGIN_MISMATCH",
+          "Request origin verification failed.",
+          403
+        );
+      }
+      const parsed = providerRegisterSchema.parse(req.body ?? {});
+      const normalizedEmail = parsed.email.toLowerCase();
+
+      const [ipLimit, emailLimit] = await Promise.all([
+        checkRateLimit(
+          `provider-register-ip:${req.ipAddress}`,
+          5,
+          15 * 60_000
+        ),
+        checkRateLimit(
+          `provider-register-email:${normalizedEmail}`,
+          3,
+          15 * 60_000
+        ),
+      ]);
+
+      if (!ipLimit.allowed || !emailLimit.allowed) {
+        const retry = Math.max(
+          ipLimit.retryAfterSeconds,
+          emailLimit.retryAfterSeconds
+        );
+        throw new ProviderAuthError(
+          "RATE_LIMIT_EXCEEDED",
+          `Too many registration attempts. Please retry after ${retry} seconds.`,
+          429
+        );
+      }
+
+      const registered = await registerProviderApplication(parsed, ctx);
+
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message:
+            "Provider application submitted! Once Little Steps Safety Operations approves your organization, you can sign in with your email via OTP.",
+          data: registered,
+        },
+      };
+    }
 
     if (
       routeKey === "POST /auth/request-otp" ||

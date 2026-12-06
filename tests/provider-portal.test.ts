@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { setDatabaseInstanceForTests } from "../config/db";
 import {
   adminAuditLogs,
+  adminProfiles,
   adminSessions,
   attendanceEvents,
   authorizedPickups,
@@ -20,6 +21,7 @@ import {
   providerOtpChallenges,
   providers,
   providerSessions,
+  providerVerifications,
   userRoles,
   users,
 } from "../config/schema";
@@ -38,12 +40,15 @@ import {
 } from "../server/middleware/rate-limit";
 import { dispatchProviderApiRequest } from "../server/provider-dispatcher";
 import {
+  ADMIN_CSRF_COOKIE_NAME,
+  ADMIN_CSRF_HEADER_NAME,
   ADMIN_SESSION_COOKIE_NAME,
   hashSessionToken,
   PROVIDER_CSRF_COOKIE_NAME,
   PROVIDER_CSRF_HEADER_NAME,
   PROVIDER_SESSION_COOKIE_NAME,
 } from "../server/security/crypto";
+import { ALL_ADMIN_PERMISSIONS } from "../server/security/permissions";
 import { createBooking } from "../server/services/booking.service";
 import {
   createPhase3MemoryDb,
@@ -1588,6 +1593,7 @@ async function runProviderPortalSuite() {
     // PA4: Conditional Public Navbar/Footer Link Resolution & Chrome Isolation
     assert.equal(isPortalChromeHiddenPath("/provider/dashboard"), true);
     assert.equal(isPortalChromeHiddenPath("/provider/login"), true);
+    assert.equal(isPortalChromeHiddenPath("/provider/register"), true);
     assert.equal(isPortalChromeHiddenPath("/admin/dashboard"), true);
     assert.equal(isPortalChromeHiddenPath("/guardian/confirm-pickup"), true);
     assert.equal(isPortalChromeHiddenPath("/"), false);
@@ -1598,6 +1604,10 @@ async function runProviderPortalSuite() {
     const guestFooter = buildFooterLinks(GUEST_PUBLIC_NAV_SESSION);
     assert.equal(guestFooter.ctaPrimary.href, "/provider/login");
     assert.equal(guestFooter.ctaSecondary.href, "/admin/login");
+    assert.ok(
+      guestFooter.providerLinks.some((l) => l.href === "/provider/register"),
+      "Guest footer should link to /provider/register"
+    );
 
     const providerNav = buildNavbarLinks({
       isProviderSignedIn: true,
@@ -1634,10 +1644,245 @@ async function runProviderPortalSuite() {
     assert.equal(adminFooter.ctaPrimary.href, "/admin/dashboard");
     assert.equal(adminFooter.ctaSecondary.href, "/admin/verifications");
 
+    // =========================================================================
+    // PA5: Normal Email Registration (/auth/register) & Admin Provisioning (POST /admin/providers)
+    // =========================================================================
+    console.log("PA5. Public Provider Registration (Normal Gmail) & Admin Direct Provisioning...");
+    resetAllRateLimitsForTests();
+
+    // Reject privileged field injection on public registration (.strict())
+    const injectApprovalRes = await callProvider({
+      method: "POST",
+      path: "/auth/register",
+      headers: { origin: ORIGIN, host: "localhost:3000" },
+      body: {
+        ownerName: "Sneaky Applicant",
+        email: "sneaky@gmail.com",
+        contactPhone: "+1-555-7001",
+        organizationName: "Sneaky Care",
+        registrationNumber: "REG-SNK-001",
+        address: "10 Sneaky St",
+        city: "Austin",
+        state: "TX",
+        postalCode: "78701",
+        verificationStatus: "APPROVED",
+      },
+    });
+    assert.equal(
+      injectApprovalRes.status,
+      400,
+      "Public registration must reject privileged verificationStatus field"
+    );
+
+    // Valid public registration with normal email abcd@gmail.com -> 201 PENDING
+    const regRes = await callProvider({
+      method: "POST",
+      path: "/auth/register",
+      headers: { origin: ORIGIN, host: "localhost:3000" },
+      body: {
+        ownerName: "Anika Verma",
+        email: "abcd@gmail.com",
+        contactPhone: "+1-555-7002",
+        organizationName: "Rainbow Steps Childcare",
+        registrationNumber: "REG-RNB-2026",
+        address: "55 Rainbow Road",
+        city: "Austin",
+        state: "TX",
+        postalCode: "78702",
+        yearsInOperation: 3,
+      },
+    });
+    assert.equal(
+      regRes.status,
+      201,
+      `Public registration failed: ${JSON.stringify(regRes.body)}`
+    );
+    const regData = regRes.body.data as {
+      providerId: string;
+      email: string;
+      verificationStatus: string;
+    };
+    assert.equal(regData.email, "abcd@gmail.com");
+    assert.equal(regData.verificationStatus, "PENDING");
+
+    // Verification queue row must exist in PENDING status
+    const regVerif = mem.tables
+      .get(providerVerifications)!
+      .find((v) => v.providerId === regData.providerId);
+    assert.ok(regVerif, "Public registration must create provider_verifications row");
+    assert.equal(regVerif.status, "PENDING");
+
+    // Pending newly registered provider CANNOT log in via OTP yet (safeguarding invariant!)
+    const pendingOtpAttempt = await callProvider({
+      method: "POST",
+      path: "/auth/request-otp",
+      headers: { origin: ORIGIN, host: "localhost:3000" },
+      body: { email: "abcd@gmail.com" },
+    });
+    assert.equal(pendingOtpAttempt.status, 403);
+    assert.equal(errCode(pendingOtpAttempt), "PROVIDER_ACCESS_DENIED");
+
+    // Duplicate email rejected with 409
+    const dupRegRes = await callProvider({
+      method: "POST",
+      path: "/auth/register",
+      headers: { origin: ORIGIN, host: "localhost:3000" },
+      body: {
+        ownerName: "Duplicate User",
+        email: "abcd@gmail.com",
+        contactPhone: "+1-555-7003",
+        organizationName: "Another Org",
+        registrationNumber: "REG-OTHER-999",
+        address: "99 Other Way",
+        city: "Austin",
+        state: "TX",
+        postalCode: "78702",
+      },
+    });
+    assert.equal(dupRegRes.status, 409);
+    assert.equal(errCode(dupRegRes), "EMAIL_ALREADY_REGISTERED");
+
+    // Admin provisioning via POST /api/v1/admin/providers
+    await mem.db.insert(adminProfiles).values({
+      userId: adminUserId,
+      department: "Trust & Safety",
+      title: "Super Admin",
+      isApproved: true,
+      permissions: [...ALL_ADMIN_PERMISSIONS],
+    });
+    const adminSessionRaw = crypto.randomBytes(32).toString("hex");
+    const adminCsrf = "admin-csrf-prov-create";
+    await mem.db.insert(adminSessions).values({
+      userId: adminUserId,
+      sessionTokenHash: hashSessionToken(adminSessionRaw),
+      csrfToken: adminCsrf,
+      expiresAt: new Date(Date.now() + 3600_000),
+    });
+
+    // Missing approvalReason when APPROVED -> 400
+    const missingReasonCreate = await callAdmin({
+      method: "POST",
+      path: "/providers",
+      headers: {
+        origin: ORIGIN,
+        host: "localhost:3000",
+        [ADMIN_CSRF_HEADER_NAME]: adminCsrf,
+      },
+      cookies: {
+        [ADMIN_SESSION_COOKIE_NAME]: adminSessionRaw,
+        [ADMIN_CSRF_COOKIE_NAME]: adminCsrf,
+      },
+      body: {
+        ownerName: "Prevetted Owner",
+        email: "myprovider@gmail.com",
+        contactPhone: "+1-555-8001",
+        organizationName: "Bright Stars 24x7",
+        registrationNumber: "REG-BST-2026",
+        address: "88 Star Lane",
+        city: "Seattle",
+        state: "WA",
+        postalCode: "98102",
+        initialVerificationStatus: "APPROVED",
+      },
+    });
+    assert.equal(missingReasonCreate.status, 400);
+
+    // Valid Admin provisioning with normal Gmail + APPROVED + reason -> 201
+    const adminCreateRes = await callAdmin({
+      method: "POST",
+      path: "/providers",
+      headers: {
+        origin: ORIGIN,
+        host: "localhost:3000",
+        [ADMIN_CSRF_HEADER_NAME]: adminCsrf,
+      },
+      cookies: {
+        [ADMIN_SESSION_COOKIE_NAME]: adminSessionRaw,
+        [ADMIN_CSRF_COOKIE_NAME]: adminCsrf,
+      },
+      body: {
+        ownerName: "Prevetted Owner",
+        email: "myprovider@gmail.com",
+        contactPhone: "+1-555-8001",
+        organizationName: "Bright Stars 24x7",
+        registrationNumber: "REG-BST-2026",
+        address: "88 Star Lane",
+        city: "Seattle",
+        state: "WA",
+        postalCode: "98102",
+        initialVerificationStatus: "APPROVED",
+        approvalReason: "Pre-vetted daycare partner verified offline by operations",
+      },
+    });
+    assert.equal(
+      adminCreateRes.status,
+      201,
+      `Admin provider creation failed: ${JSON.stringify(adminCreateRes.body)}`
+    );
+    assert.equal(
+      (adminCreateRes.body.data as { canSignInImmediately: boolean })
+        .canSignInImmediately,
+      true
+    );
+
+    // Cannot overwrite an existing Admin/Parent email -> 409
+    const overwriteParentAttempt = await callAdmin({
+      method: "POST",
+      path: "/providers",
+      headers: {
+        origin: ORIGIN,
+        host: "localhost:3000",
+        [ADMIN_CSRF_HEADER_NAME]: adminCsrf,
+      },
+      cookies: {
+        [ADMIN_SESSION_COOKIE_NAME]: adminSessionRaw,
+        [ADMIN_CSRF_COOKIE_NAME]: adminCsrf,
+      },
+      body: {
+        ownerName: "Parent Email Collision",
+        email: "maya.parent@family.test",
+        contactPhone: "+1-555-8002",
+        organizationName: "Collision Care",
+        registrationNumber: "REG-COL-2026",
+        address: "10 Collision Rd",
+        city: "Seattle",
+        state: "WA",
+        postalCode: "98102",
+        initialVerificationStatus: "PENDING",
+      },
+    });
+    assert.equal(overwriteParentAttempt.status, 409);
+
+    // End-to-end: Admin-approved normal Gmail provider immediately logs in via OTP & reaches dashboard!
+    const normalGmailSession = await loginApprovedProvider(
+      "myprovider@gmail.com",
+      capturedOtps,
+      "10.10.0.55"
+    );
+    const normalGmailDash = await callProvider({
+      method: "GET",
+      path: "/dashboard",
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(
+        normalGmailSession.sessionCookie,
+        normalGmailSession.csrfCookie
+      ),
+    });
+    assert.equal(normalGmailDash.status, 200);
+    assert.equal(
+      (
+        normalGmailDash.body.data as {
+          provider: { organizationName: string };
+        }
+      ).provider.organizationName,
+      "Bright Stars 24x7"
+    );
+
     console.log("  ✓ PA1 Provider OTP auth, denials, lockout, cooldown, revocation & logout verified");
     console.log("  ✓ PA2 Admin/Provider isolation, CSRF/Origin & 14 cross-tenant 403 guards verified");
     console.log("  ✓ PA3 Scoped ops, capacity enforcement, attendance, & emergency override block verified");
     console.log("  ✓ PA4 Conditional Navbar/Footer portal links & chrome isolation verified");
+    console.log("  ✓ PA5 Public registration (abcd@gmail.com) & Admin provisioning + instant OTP login verified");
     console.log("==================================================================");
     console.log("ALL PHASE 4 PROVIDER PORTAL TESTS PASSED.");
     console.log("==================================================================");

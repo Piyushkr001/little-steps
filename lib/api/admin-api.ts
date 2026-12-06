@@ -238,6 +238,45 @@ export const providers = {
     );
     return data.data;
   },
+
+  async create(payload: {
+    ownerName: string;
+    email: string;
+    contactEmail?: string;
+    contactPhone: string;
+    organizationName: string;
+    registrationNumber: string;
+    taxId?: string | null;
+    website?: string | null;
+    address: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    yearsInOperation?: number;
+    subscriptionTier?: "STANDARD" | "PRO_CARE" | "ENTERPRISE_24X7";
+    initialVerificationStatus?: "PENDING" | "APPROVED";
+    approvalReason?: string;
+    isPublished?: boolean;
+  }) {
+    const { data } = await adminAxiosClient.post<
+      ApiSuccessResponse<{
+        id: string;
+        ownerUserId: string;
+        ownerName: string;
+        ownerEmail: string;
+        organizationName: string;
+        registrationNumber: string;
+        contactEmail: string;
+        contactPhone: string;
+        verificationStatus: VerificationStatus;
+        isPublished: boolean;
+        verificationId: string | null;
+        canSignInImmediately: boolean;
+        createdAt: string;
+      }>
+    >("/admin/providers", payload);
+    return data;
+  },
 };
 
 // ==========================================

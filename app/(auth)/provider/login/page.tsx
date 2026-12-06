@@ -171,7 +171,7 @@ function ProviderLoginForm() {
                     type="email"
                     autoComplete="email"
                     required
-                    placeholder="director@sunshinecare.com"
+                    placeholder="yourname@gmail.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     className="pl-10"
@@ -191,7 +191,16 @@ function ProviderLoginForm() {
             </form>
           </CardContent>
 
-          <CardFooter className="flex flex-col items-start gap-2 border-t pt-4 text-xs text-slate-500">
+          <CardFooter className="flex flex-col items-start gap-2.5 border-t pt-4 text-xs text-slate-500">
+            <p className="text-slate-700 dark:text-foreground">
+              New childcare provider?{" "}
+              <Link
+                href="/provider/register"
+                className="font-semibold text-[#087F78] hover:underline"
+              >
+                Register your organization →
+              </Link>
+            </p>
             <p>
               Only approved provider organizations can access the Provider
               Portal. Accounts awaiting verification cannot sign in until

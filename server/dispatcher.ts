@@ -2,6 +2,7 @@ import { ZodError } from "zod";
 import type { AdminPermission, AuthenticatedAdmin } from "../lib/admin/types";
 import {
   addIncidentNoteSchema,
+  adminCreateProviderSchema,
   approveCaregiverVerificationSchema,
   approveCenterVerificationSchema,
   approveVerificationDocumentSchema,
@@ -164,6 +165,7 @@ import {
   approveCenterVerification,
   approveProviderVerification,
   approveVerificationDocument,
+  createAdminProvider,
   getAdminBookingById,
   getAdminBookingHistory,
   getAdminCaregiverVerificationById,
@@ -707,6 +709,27 @@ export async function dispatchAdminApiRequest(
         verificationStatus: req.query.status,
       });
       return { status: 200, body: { success: true, data: items } };
+    }
+
+    if (routeKey === "POST /providers") {
+      await requireAdminPermission(admin, "providers:verify", req, routeKey);
+      const parsed = adminCreateProviderSchema.parse(req.body ?? {});
+      const created = await createAdminProvider({
+        ...parsed,
+        admin,
+        ipAddress: req.ipAddress,
+        userAgent: req.userAgent,
+      });
+      return {
+        status: 201,
+        body: {
+          success: true,
+          message: created.canSignInImmediately
+            ? `Provider ${created.organizationName} created and approved. ${created.ownerEmail} can now sign in via OTP at /provider/login.`
+            : `Provider ${created.organizationName} created in PENDING status and added to the verification queue.`,
+          data: created,
+        },
+      };
     }
 
     if (

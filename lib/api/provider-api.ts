@@ -19,6 +19,32 @@ function makeIdempotencyHeader(key?: string): Record<string, string> {
 }
 
 export const providerAuthApi = {
+  async register(payload: {
+    ownerName: string;
+    email: string;
+    contactEmail?: string;
+    contactPhone: string;
+    organizationName: string;
+    registrationNumber: string;
+    taxId?: string | null;
+    website?: string | null;
+    address: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    yearsInOperation?: number;
+  }) {
+    const { data } = await providerAxiosClient.post<
+      ApiSuccessResponse<{
+        providerId: string;
+        verificationId: string;
+        organizationName: string;
+        email: string;
+        verificationStatus: "PENDING";
+      }>
+    >("/auth/register", payload);
+    return data;
+  },
   async requestOtp(email: string) {
     const { data } = await providerAxiosClient.post<
       ApiSuccessResponse<{

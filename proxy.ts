@@ -8,6 +8,7 @@ const PUBLIC_ADMIN_PATHS = new Set(["/admin/login", "/admin/verify-otp"]);
 const PUBLIC_PROVIDER_PATHS = new Set([
   "/provider/login",
   "/provider/verify-otp",
+  "/provider/register",
 ]);
 
 export function proxy(request: NextRequest) {

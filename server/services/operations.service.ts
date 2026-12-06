@@ -472,6 +472,234 @@ export async function updateAdminUserStatus(params: {
 // 2. Provider & Verification Management
 // ==========================================
 
+export async function createAdminProvider(params: {
+  ownerName: string;
+  email: string;
+  contactEmail?: string;
+  contactPhone: string;
+  organizationName: string;
+  registrationNumber: string;
+  taxId?: string | null;
+  website?: string | null;
+  address: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  yearsInOperation?: number;
+  subscriptionTier?: "STANDARD" | "PRO_CARE" | "ENTERPRISE_24X7";
+  initialVerificationStatus?: "PENDING" | "APPROVED";
+  approvalReason?: string;
+  isPublished?: boolean;
+  admin: AuthenticatedAdmin;
+  ipAddress?: string;
+  userAgent?: string;
+}) {
+  const email = params.email.trim().toLowerCase();
+  const contactEmail =
+    params.contactEmail && params.contactEmail.trim()
+      ? params.contactEmail.trim().toLowerCase()
+      : email;
+  const registrationNumber = params.registrationNumber.trim();
+  const website =
+    params.website && params.website.trim() ? params.website.trim() : null;
+  const taxId =
+    params.taxId && params.taxId.trim() ? params.taxId.trim() : null;
+  const initialStatus = params.initialVerificationStatus ?? "PENDING";
+  const isApproved = initialStatus === "APPROVED";
+  const now = new Date();
+
+  if (isApproved && (!params.approvalReason || params.approvalReason.trim().length < 5)) {
+    throw new AdminAuthError(
+      "APPROVAL_REASON_REQUIRED",
+      "An audit reason of at least 5 characters is required when provisioning a provider as APPROVED.",
+      400
+    );
+  }
+
+  try {
+    return await db.transaction(async (tx) => {
+      const [existingUser] = await tx
+        .select({ id: users.id, role: users.role })
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
+
+      if (existingUser) {
+        throw new AdminAuthError(
+          "EMAIL_ALREADY_REGISTERED",
+          `The email ${email} is already associated with an existing ${existingUser.role} account.`,
+          409
+        );
+      }
+
+      const [existingReg] = await tx
+        .select({ id: providers.id })
+        .from(providers)
+        .where(eq(providers.registrationNumber, registrationNumber))
+        .limit(1);
+
+      if (existingReg) {
+        throw new AdminAuthError(
+          "REGISTRATION_NUMBER_EXISTS",
+          "A provider organization with this registration number already exists.",
+          409
+        );
+      }
+
+      const [createdUser] = await tx
+        .insert(users)
+        .values({
+          email,
+          name: params.ownerName.trim(),
+          phone: params.contactPhone.trim(),
+          role: "PROVIDER",
+          status: "ACTIVE",
+          emailVerified: isApproved,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      if (!createdUser) {
+        throw new AdminAuthError(
+          "PROVIDER_PROVISIONING_FAILED",
+          "Failed to create provider owner account.",
+          500
+        );
+      }
+
+      await tx.insert(userRoles).values({
+        userId: createdUser.id,
+        role: "PROVIDER",
+        assignedBy: params.admin.id,
+        isActive: true,
+        createdAt: now,
+      });
+
+      const [createdProvider] = await tx
+        .insert(providers)
+        .values({
+          ownerUserId: createdUser.id,
+          organizationName: params.organizationName.trim(),
+          registrationNumber,
+          taxId,
+          contactEmail,
+          contactPhone: params.contactPhone.trim(),
+          website,
+          address: params.address.trim(),
+          city: params.city.trim(),
+          state: params.state.trim(),
+          postalCode: params.postalCode.trim(),
+          verificationStatus: initialStatus,
+          subscriptionTier: params.subscriptionTier ?? "STANDARD",
+          subscriptionActive: isApproved,
+          isPublished: isApproved ? Boolean(params.isPublished) : false,
+          yearsInOperation: params.yearsInOperation ?? 1,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      if (!createdProvider) {
+        throw new AdminAuthError(
+          "PROVIDER_PROVISIONING_FAILED",
+          "Failed to create provider organization.",
+          500
+        );
+      }
+
+      const [createdVerification] = await tx
+        .insert(providerVerifications)
+        .values({
+          providerId: createdProvider.id,
+          status: initialStatus,
+          reviewerId: isApproved ? params.admin.id : null,
+          submittedAt: now,
+          reviewedAt: isApproved ? now : null,
+          reviewComments: isApproved
+            ? params.approvalReason?.trim() ?? null
+            : "Provisioned by administrator; pending verification review.",
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      await tx.insert(verificationReviewHistory).values({
+        subjectType: "PROVIDER",
+        subjectId: createdProvider.id,
+        verificationId: createdVerification?.id ?? null,
+        previousStatus: null,
+        newStatus: initialStatus,
+        decision: isApproved
+          ? "ADMIN_PROVISIONED_APPROVED"
+          : "ADMIN_PROVISIONED_PENDING",
+        reviewerId: params.admin.id,
+        reviewerEmail: params.admin.email,
+        reviewComments: isApproved
+          ? params.approvalReason?.trim() ?? null
+          : "Provider organization provisioned by administrator.",
+        createdAt: now,
+      });
+
+      await recordAdminAuditLog(
+        {
+          adminUserId: params.admin.id,
+          adminEmail: params.admin.email,
+          action: "ADMIN_PROVIDER_PROVISIONED",
+          entityType: "PROVIDER",
+          entityId: createdProvider.id,
+          summary: `Administrator ${params.admin.email} provisioned provider ${createdProvider.organizationName} (${email}) with status ${initialStatus}`,
+          outcome: "SUCCESS",
+          newState: {
+            providerId: createdProvider.id,
+            ownerUserId: createdUser.id,
+            ownerEmail: email,
+            organizationName: createdProvider.organizationName,
+            registrationNumber,
+            verificationStatus: initialStatus,
+            isPublished: createdProvider.isPublished,
+            approvalReason: isApproved ? params.approvalReason?.trim() : null,
+          },
+          ipAddress: params.ipAddress,
+          userAgent: params.userAgent,
+        },
+        tx
+      );
+
+      return {
+        id: createdProvider.id,
+        ownerUserId: createdUser.id,
+        ownerName: createdUser.name,
+        ownerEmail: createdUser.email,
+        organizationName: createdProvider.organizationName,
+        registrationNumber: createdProvider.registrationNumber,
+        contactEmail: createdProvider.contactEmail,
+        contactPhone: createdProvider.contactPhone,
+        verificationStatus: createdProvider.verificationStatus,
+        isPublished: createdProvider.isPublished,
+        verificationId: createdVerification?.id ?? null,
+        canSignInImmediately: isApproved,
+        createdAt: createdProvider.createdAt.toISOString(),
+      };
+    });
+  } catch (err) {
+    if (err instanceof AdminAuthError) {
+      throw err;
+    }
+    const pgCode =
+      (err as { code?: string; cause?: { code?: string } })?.code ??
+      (err as { cause?: { code?: string } })?.cause?.code;
+    if (pgCode === "23505") {
+      throw new AdminAuthError(
+        "DUPLICATE_PROVIDER_RECORD",
+        "A provider or user with this email or registration number already exists.",
+        409
+      );
+    }
+    throw err;
+  }
+}
+
 export async function listAdminProviders(filters: {
   search?: string;
   verificationStatus?: string;

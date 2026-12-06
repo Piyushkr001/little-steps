@@ -173,9 +173,9 @@ export function buildFooterLinks(session: PublicNavSessionState): {
         { title: "Bookings & Attendance", href: "/provider/bookings" },
       ]
     : [
+        { title: "Become a Provider", href: "/provider/register" },
         { title: "Provider Portal Login", href: "/provider/login" },
         { title: "Verify Provider OTP", href: "/provider/verify-otp" },
-        { title: "Availability & Capacity", href: "/provider/login" },
       ];
 
   const operationsLinks = session.isAdminSignedIn

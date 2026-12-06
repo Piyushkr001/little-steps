@@ -30,9 +30,11 @@ import {
   providerOtpChallenges,
   providers,
   providerSessions,
+  providerVerifications,
   userRoles,
   users,
   verificationDocuments,
+  verificationReviewHistory,
 } from "../../config/schema";
 import type { AuthenticatedAdmin } from "../../lib/admin/types";
 import { ALL_ADMIN_PERMISSIONS } from "../../server/security/permissions";
@@ -201,7 +203,9 @@ export function createPhase3MemoryDb() {
     [providerOtpChallenges, []],
     [providerSessions, []],
     [providers, []],
+    [providerVerifications, []],
     [verificationDocuments, []],
+    [verificationReviewHistory, []],
     [centers, []],
     [caregivers, []],
     [children, []],

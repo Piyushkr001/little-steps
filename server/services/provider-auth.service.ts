@@ -4,8 +4,10 @@ import {
   providerOtpChallenges,
   providers,
   providerSessions,
+  providerVerifications,
   userRoles,
   users,
+  verificationReviewHistory,
 } from "../../config/schema";
 import type { AuthenticatedProvider } from "../../lib/provider/types";
 import { sendProviderOtpEmail } from "../mail/provider-otp.mail";
@@ -630,6 +632,215 @@ export async function validateProviderSessionToken(
     lastLoginAt: user.lastLoginAt?.toISOString() ?? null,
     sessionExpiresAt: session.expiresAt.toISOString(),
   };
+}
+
+export interface ProviderRegistrationInput {
+  ownerName: string;
+  email: string;
+  contactEmail?: string;
+  contactPhone: string;
+  organizationName: string;
+  registrationNumber: string;
+  taxId?: string | null;
+  website?: string | null;
+  address: string;
+  city: string;
+  state: string;
+  postalCode: string;
+  yearsInOperation?: number;
+}
+
+/**
+ * Public self-service provider onboarding application.
+ *
+ * Security guarantees:
+ * 1. Accepts any valid normal email address (e.g. `abcd@gmail.com`) — no special keyword required.
+ * 2. Never overwrites existing Admin, Parent, or Provider user accounts (returns 409).
+ * 3. Always starts in `PENDING` verification status (`isPublished: false`, `subscriptionActive: false`).
+ *    Newly registered providers cannot authenticate into the Provider Portal until an Admin
+ *    reviews and approves their organization.
+ */
+export async function registerProviderApplication(
+  input: ProviderRegistrationInput,
+  ctx?: { ipAddress?: string; userAgent?: string }
+): Promise<{
+  providerId: string;
+  verificationId: string;
+  organizationName: string;
+  email: string;
+  verificationStatus: "PENDING";
+}> {
+  const email = input.email.trim().toLowerCase();
+  const contactEmail =
+    input.contactEmail && input.contactEmail.trim()
+      ? input.contactEmail.trim().toLowerCase()
+      : email;
+  const registrationNumber = input.registrationNumber.trim();
+  const website =
+    input.website && input.website.trim() ? input.website.trim() : null;
+  const taxId = input.taxId && input.taxId.trim() ? input.taxId.trim() : null;
+  const now = new Date();
+
+  try {
+    return await db.transaction(async (tx) => {
+      const [existingUser] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
+
+      if (existingUser) {
+        throw new ProviderAuthError(
+          "EMAIL_ALREADY_REGISTERED",
+          "An account with this email address already exists. If your provider organization is already approved, sign in on the Provider Login page.",
+          409
+        );
+      }
+
+      const [existingReg] = await tx
+        .select({ id: providers.id })
+        .from(providers)
+        .where(eq(providers.registrationNumber, registrationNumber))
+        .limit(1);
+
+      if (existingReg) {
+        throw new ProviderAuthError(
+          "REGISTRATION_NUMBER_EXISTS",
+          "A provider organization with this registration number is already registered.",
+          409
+        );
+      }
+
+      const [createdUser] = await tx
+        .insert(users)
+        .values({
+          email,
+          name: input.ownerName.trim(),
+          phone: input.contactPhone.trim(),
+          role: "PROVIDER",
+          status: "ACTIVE",
+          emailVerified: false,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      if (!createdUser) {
+        throw new ProviderAuthError(
+          "REGISTRATION_FAILED",
+          "Unable to create provider account right now.",
+          500
+        );
+      }
+
+      await tx.insert(userRoles).values({
+        userId: createdUser.id,
+        role: "PROVIDER",
+        isActive: true,
+        createdAt: now,
+      });
+
+      const [createdProvider] = await tx
+        .insert(providers)
+        .values({
+          ownerUserId: createdUser.id,
+          organizationName: input.organizationName.trim(),
+          registrationNumber,
+          taxId,
+          contactEmail,
+          contactPhone: input.contactPhone.trim(),
+          website,
+          address: input.address.trim(),
+          city: input.city.trim(),
+          state: input.state.trim(),
+          postalCode: input.postalCode.trim(),
+          verificationStatus: "PENDING",
+          subscriptionTier: "STANDARD",
+          subscriptionActive: false,
+          isPublished: false,
+          yearsInOperation: input.yearsInOperation ?? 1,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      if (!createdProvider) {
+        throw new ProviderAuthError(
+          "REGISTRATION_FAILED",
+          "Unable to create provider organization right now.",
+          500
+        );
+      }
+
+      const [createdVerification] = await tx
+        .insert(providerVerifications)
+        .values({
+          providerId: createdProvider.id,
+          status: "PENDING",
+          submittedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      await tx.insert(verificationReviewHistory).values({
+        subjectType: "PROVIDER",
+        subjectId: createdProvider.id,
+        verificationId: createdVerification?.id ?? null,
+        previousStatus: null,
+        newStatus: "PENDING",
+        decision: "SUBMITTED",
+        reviewerId: null,
+        reviewerEmail: email,
+        reviewComments: "Self-service provider application submitted.",
+        createdAt: now,
+      });
+
+      await recordAdminAuditLog(
+        {
+          adminUserId: createdUser.id,
+          adminEmail: email,
+          action: "PROVIDER_REGISTRATION_SUBMITTED",
+          entityType: "PROVIDER",
+          entityId: createdProvider.id,
+          summary: `Provider application submitted for ${createdProvider.organizationName} (${email}) — awaiting admin verification`,
+          outcome: "SUCCESS",
+          newState: {
+            providerId: createdProvider.id,
+            organizationName: createdProvider.organizationName,
+            registrationNumber,
+            verificationStatus: "PENDING",
+          },
+          ipAddress: ctx?.ipAddress,
+          userAgent: ctx?.userAgent,
+        },
+        tx
+      );
+
+      return {
+        providerId: createdProvider.id,
+        verificationId: createdVerification?.id ?? createdProvider.id,
+        organizationName: createdProvider.organizationName,
+        email: createdUser.email,
+        verificationStatus: "PENDING" as const,
+      };
+    });
+  } catch (err) {
+    if (err instanceof ProviderAuthError) {
+      throw err;
+    }
+    const pgCode =
+      (err as { code?: string; cause?: { code?: string } })?.code ??
+      (err as { cause?: { code?: string } })?.cause?.code;
+    if (pgCode === "23505") {
+      throw new ProviderAuthError(
+        "DUPLICATE_PROVIDER_REGISTRATION",
+        "An account with this email or registration number is already registered.",
+        409
+      );
+    }
+    throw err;
+  }
 }
 
 export async function revokeProviderSession(params: {
