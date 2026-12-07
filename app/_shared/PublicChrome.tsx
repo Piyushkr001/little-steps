@@ -1,6 +1,7 @@
 import { cacheLife } from "next/cache";
-import { cookies } from "next/headers";
-import { Suspense } from "react";
+import { cookies, headers } from "next/headers";
+import { connection } from "next/server";
+import { cache, Suspense } from "react";
 import {
   GUEST_PUBLIC_NAV_SESSION,
   type PublicNavSessionState,
@@ -21,32 +22,41 @@ async function getCachedCurrentYear(): Promise<number> {
   return new Date().getFullYear();
 }
 
-async function getPublicPortalNavSession(): Promise<PublicNavSessionState> {
-  const cookieStore = await cookies();
-  const providerCookie = cookieStore.get(PROVIDER_SESSION_COOKIE_NAME)?.value;
-  const adminCookie = cookieStore.get(ADMIN_SESSION_COOKIE_NAME)?.value;
+const getPublicPortalNavSession = cache(
+  async (): Promise<PublicNavSessionState> => {
+    await connection();
 
-  // Fast path: anonymous visitors incur zero database lookups
-  if (!providerCookie && !adminCookie) {
-    return GUEST_PUBLIC_NAV_SESSION;
+    const headerStore = await headers();
+    if (headerStore.get("x-ls-portal-route") === "1") {
+      return GUEST_PUBLIC_NAV_SESSION;
+    }
+
+    const cookieStore = await cookies();
+    const providerCookie = cookieStore.get(PROVIDER_SESSION_COOKIE_NAME)?.value;
+    const adminCookie = cookieStore.get(ADMIN_SESSION_COOKIE_NAME)?.value;
+
+    // Fast path: anonymous visitors incur zero database lookups
+    if (!providerCookie && !adminCookie) {
+      return GUEST_PUBLIC_NAV_SESSION;
+    }
+
+    const [provider, admin] = await Promise.all([
+      providerCookie
+        ? validateProviderSessionToken(providerCookie).catch(() => null)
+        : Promise.resolve(null),
+      adminCookie
+        ? validateAdminSessionToken(adminCookie).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    return {
+      isProviderSignedIn: Boolean(provider),
+      providerOrgName: provider?.organizationName ?? null,
+      isAdminSignedIn: Boolean(admin),
+      adminName: admin?.name ?? null,
+    };
   }
-
-  const [provider, admin] = await Promise.all([
-    providerCookie
-      ? validateProviderSessionToken(providerCookie).catch(() => null)
-      : Promise.resolve(null),
-    adminCookie
-      ? validateAdminSessionToken(adminCookie).catch(() => null)
-      : Promise.resolve(null),
-  ]);
-
-  return {
-    isProviderSignedIn: Boolean(provider),
-    providerOrgName: provider?.organizationName ?? null,
-    isAdminSignedIn: Boolean(admin),
-    adminName: admin?.name ?? null,
-  };
-}
+);
 
 async function DynamicPublicNavbar() {
   const session = await getPublicPortalNavSession();
