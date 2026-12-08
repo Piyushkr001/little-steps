@@ -126,6 +126,16 @@ function evalClause(
     const k = colMap.get(isNotNullM[1]!) ?? isNotNullM[1]!;
     return row[k] !== null && row[k] !== undefined;
   }
+  const eqBoolM = expr.match(/^"[^"]+"\."([^"]+)"\s*=\s*(true|false)$/i);
+  if (eqBoolM) {
+    const k = colMap.get(eqBoolM[1]!) ?? eqBoolM[1]!;
+    return row[k] === (eqBoolM[2]!.toLowerCase() === "true");
+  }
+  const eqLitM = expr.match(/^"[^"]+"\."([^"]+)"\s*=\s*'([^']*)'$/i);
+  if (eqLitM) {
+    const k = colMap.get(eqLitM[1]!) ?? eqLitM[1]!;
+    return row[k] === eqLitM[2]!;
+  }
   const eqM = expr.match(/^"[^"]+"\."([^"]+)"\s*=\s*\$(\d+)$/i);
   if (eqM) {
     const k = colMap.get(eqM[1]!) ?? eqM[1]!;
@@ -181,7 +191,16 @@ function evalClause(
     const k = colMap.get(inM[1]!) ?? inM[1]!;
     const allowed = inM[2]!
       .split(",")
-      .map((p) => params[Number(p.trim().replace("$", "")) - 1]);
+      .map((p) => {
+        const trimmed = p.trim();
+        if (trimmed.startsWith("$")) {
+          return params[Number(trimmed.slice(1)) - 1];
+        }
+        if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+          return trimmed.slice(1, -1);
+        }
+        return trimmed;
+      });
     return allowed.includes(row[k]);
   }
   return true;
@@ -293,12 +312,48 @@ export function createPhase3MemoryDb() {
   }
 
   const createClient = (txCtx: TxContext | null) => ({
-    select(projection?: Record<string, { name?: string }>) {
+    select(projection?: Record<string, { name?: string; queryChunks?: unknown[] }>) {
       return {
         from(table: object) {
           let whereCond: unknown = null;
           let maxRows: number | null = null;
+          let groupByCol: { name?: string } | null = null;
           const colMap = buildColMap(table);
+
+          const evalAggregateProjection = (bucketRows: Row[]): Row => {
+            const out: Row = {};
+            for (const [alias, col] of Object.entries(projection ?? {})) {
+              if (col && Array.isArray(col.queryChunks)) {
+                const { sql: exprSql, params: exprParams } = pgDialect.sqlToQuery(
+                  col as Parameters<typeof pgDialect.sqlToQuery>[0]
+                );
+                const filterM = exprSql.match(
+                  /^count\(\*\)\s+filter\s*\(\s*where\s+([\s\S]+)\)\s*(?:::\s*int(?:eger)?)?$/i
+                );
+                if (filterM) {
+                  const pred = filterM[1]!.trim();
+                  out[alias] = bucketRows.filter((r) =>
+                    evalClause(pred, r, colMap, exprParams)
+                  ).length;
+                  continue;
+                }
+                if (/^count\(\*\)\s*(?:::\s*int(?:eger)?)?$/i.test(exprSql.trim())) {
+                  out[alias] = bucketRows.length;
+                  continue;
+                }
+              }
+              const jsKey = col?.name ? (colMap.get(col.name) ?? col.name) : alias;
+              out[alias] = bucketRows[0]?.[jsKey];
+            }
+            return out;
+          };
+
+          const hasAggregateProjection = Boolean(
+            projection &&
+              Object.values(projection).some(
+                (col) => col && Array.isArray(col.queryChunks)
+              )
+          );
 
           const exec = async (forOpts?: { skipLocked?: boolean; lock?: boolean }) => {
             const ownerMap = getOwnerMap(table);
@@ -312,6 +367,29 @@ export function createPhase3MemoryDb() {
                 }
                 return matchRow(table, r, whereCond);
               });
+
+              if (groupByCol && projection) {
+                const gk = groupByCol.name
+                  ? (colMap.get(groupByCol.name) ?? groupByCol.name)
+                  : "id";
+                const buckets = new Map<unknown, Row[]>();
+                for (const r of rows) {
+                  const key = r[gk];
+                  const list = buckets.get(key) ?? [];
+                  list.push(r);
+                  buckets.set(key, list);
+                }
+                let grouped = Array.from(buckets.values()).map((bucket) =>
+                  evalAggregateProjection(bucket)
+                );
+                if (maxRows !== null) grouped = grouped.slice(0, maxRows);
+                return grouped;
+              }
+
+              if (hasAggregateProjection && projection) {
+                return [evalAggregateProjection(rows)];
+              }
+
               if (maxRows !== null) rows = rows.slice(0, maxRows);
 
               if (forOpts?.lock && txCtx) {
@@ -347,6 +425,10 @@ export function createPhase3MemoryDb() {
           const builder = {
             where(c: unknown) {
               whereCond = c;
+              return builder;
+            },
+            groupBy(col: { name?: string }) {
+              groupByCol = col;
               return builder;
             },
             orderBy() {

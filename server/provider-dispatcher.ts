@@ -1,15 +1,24 @@
 import { ZodError } from "zod";
 import {
   providerAssignCaregiverSchema,
+  providerAttendanceQuerySchema,
   providerAvailabilityExceptionSchema,
+  providerAvailabilityPreviewQuerySchema,
   providerAvailabilityRulesSchema,
   providerBookingPolicySchema,
   providerCancelBookingSchema,
+  providerCancelShiftSchema,
   providerCheckInSchema,
   providerCheckOutSchema,
   providerConfirmBookingSchema,
+  providerCoverageQuerySchema,
   providerCreateCaregiverSchema,
   providerCreateShiftSchema,
+  providerDashboardQuerySchema,
+  providerListBookingsQuerySchema,
+  providerListCaregiversQuerySchema,
+  providerListNotificationsQuerySchema,
+  providerListShiftsQuerySchema,
   providerRegisterSchema,
   providerRejectBookingSchema,
   providerRequestOtpSchema,
@@ -82,6 +91,18 @@ const UUID_REGEX =
 
 function isValidUuid(value?: string): value is string {
   return Boolean(value && UUID_REGEX.test(value));
+}
+
+function cleanQueryParams(
+  raw: Record<string, string | undefined>
+): Record<string, string> {
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw ?? {})) {
+    if (value !== undefined && value !== "") {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned;
 }
 
 function getRequestIdempotencyKey(req: UnifiedApiRequest): string | undefined {
@@ -485,7 +506,17 @@ export async function dispatchProviderApiRequest(
     // ==========================================
 
     if (routeKey === "GET /dashboard") {
-      const data = await getProviderDashboard(provider);
+      const parsedQuery = providerDashboardQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
+      const data = await getProviderDashboard(provider, {
+        availabilityWindowStart: parsedQuery.windowStart
+          ? new Date(parsedQuery.windowStart)
+          : undefined,
+        availabilityWindowEnd: parsedQuery.windowEnd
+          ? new Date(parsedQuery.windowEnd)
+          : undefined,
+      });
       return { status: 200, body: { success: true, data } };
     }
 
@@ -664,43 +695,18 @@ export async function dispatchProviderApiRequest(
       isValidUuid(segments[1]) &&
       segments[2] === "availability-preview"
     ) {
-      const startTime = req.query.startTime ? new Date(req.query.startTime) : null;
-      const endTime = req.query.endTime ? new Date(req.query.endTime) : null;
-      if (
-        !startTime ||
-        !endTime ||
-        Number.isNaN(startTime.getTime()) ||
-        Number.isNaN(endTime.getTime())
-      ) {
-        throw new ProviderAuthError(
-          "INVALID_INTERVAL",
-          "Valid ISO startTime and endTime query parameters are required.",
-          400
-        );
-      }
-      const careType = (req.query.careType || "HOURLY") as
-        | "HOURLY"
-        | "FULL_DAY"
-        | "OVERNIGHT";
-      const ageGroup = req.query.ageGroup?.trim();
-      if (!ageGroup) {
-        throw new ProviderAuthError(
-          "AGE_GROUP_REQUIRED",
-          "The ageGroup query parameter is required to preview centre availability.",
-          400
-        );
-      }
+      const parsedQuery = providerAvailabilityPreviewQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
       const data = await previewProviderCenterAvailability(
         provider,
         {
           centerId: segments[1],
-          startTime,
-          endTime,
-          careType,
-          ageGroup,
-          childrenCount: req.query.childrenCount
-            ? Number(req.query.childrenCount)
-            : 1,
+          startTime: new Date(parsedQuery.startTime),
+          endTime: new Date(parsedQuery.endTime),
+          careType: parsedQuery.careType,
+          ageGroup: parsedQuery.ageGroup,
+          childrenCount: parsedQuery.childrenCount,
         },
         ctx
       );
@@ -714,12 +720,22 @@ export async function dispatchProviderApiRequest(
       isValidUuid(segments[1]) &&
       segments[2] === "coverage"
     ) {
-      const startTime = req.query.startTime
-        ? new Date(req.query.startTime)
+      const parsedQuery = providerCoverageQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
+      const startTime = parsedQuery.startTime
+        ? new Date(parsedQuery.startTime)
         : new Date();
-      const endTime = req.query.endTime
-        ? new Date(req.query.endTime)
+      const endTime = parsedQuery.endTime
+        ? new Date(parsedQuery.endTime)
         : new Date(startTime.getTime() + 12 * 60 * 60_000);
+      if (endTime.getTime() <= startTime.getTime()) {
+        throw new ProviderAuthError(
+          "INVALID_INTERVAL",
+          "endTime must be strictly after startTime.",
+          400
+        );
+      }
       const data = await getProviderCenterCoverage(
         provider,
         { centerId: segments[1], startTime, endTime },
@@ -733,11 +749,12 @@ export async function dispatchProviderApiRequest(
     // ==========================================
 
     if (routeKey === "GET /caregivers") {
-      const centerId = req.query.centerId;
-      if (centerId && !isValidUuid(centerId)) {
-        throw new ProviderAuthError("INVALID_CENTER_ID", "Invalid centre ID.", 400);
-      }
-      const data = await listProviderCaregivers(provider, { centerId });
+      const parsedQuery = providerListCaregiversQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
+      const data = await listProviderCaregivers(provider, {
+        centerId: parsedQuery.centerId,
+      });
       return { status: 200, body: { success: true, data } };
     }
 
@@ -779,20 +796,16 @@ export async function dispatchProviderApiRequest(
     }
 
     if (routeKey === "GET /shifts") {
-      const centerId = req.query.centerId;
-      if (!isValidUuid(centerId)) {
-        throw new ProviderAuthError(
-          "CENTER_ID_REQUIRED",
-          "Valid centerId query parameter is required.",
-          400
-        );
-      }
+      const parsedQuery = providerListShiftsQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
       const data = await listProviderCaregiverShifts(
         provider,
         {
-          centerId,
-          from: req.query.from ? new Date(req.query.from) : undefined,
-          to: req.query.to ? new Date(req.query.to) : undefined,
+          centerId: parsedQuery.centerId,
+          caregiverId: parsedQuery.caregiverId,
+          from: parsedQuery.from ? new Date(parsedQuery.from) : undefined,
+          to: parsedQuery.to ? new Date(parsedQuery.to) : undefined,
         },
         ctx
       );
@@ -864,20 +877,11 @@ export async function dispatchProviderApiRequest(
       isValidUuid(segments[1]) &&
       segments[2] === "cancel"
     ) {
-      const reason = String(
-        (req.body as { reason?: unknown } | undefined)?.reason ?? ""
-      ).trim();
-      if (reason.length < 5) {
-        throw new ProviderAuthError(
-          "VALIDATION_ERROR",
-          "Shift cancellation reason must be at least 5 characters.",
-          400
-        );
-      }
+      const parsed = providerCancelShiftSchema.parse(req.body ?? {});
       const data = await cancelProviderCaregiverShift(
         provider,
         segments[1],
-        reason,
+        parsed.reason,
         ctx
       );
       return {
@@ -895,18 +899,18 @@ export async function dispatchProviderApiRequest(
     // ==========================================
 
     if (routeKey === "GET /bookings") {
-      if (req.query.centerId && !isValidUuid(req.query.centerId)) {
-        throw new ProviderAuthError("INVALID_CENTER_ID", "Invalid centre ID.", 400);
-      }
+      const parsedQuery = providerListBookingsQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
       const data = await listProviderBookings(
         provider,
         {
-          centerId: req.query.centerId,
-          status: req.query.status,
-          search: req.query.search,
-          upcomingOnly: req.query.upcomingOnly === "true",
-          flaggedOnly: req.query.flaggedOnly === "true",
-          limit: req.query.limit ? Number(req.query.limit) : undefined,
+          centerId: parsedQuery.centerId,
+          status: parsedQuery.status,
+          search: parsedQuery.search,
+          upcomingOnly: parsedQuery.upcomingOnly,
+          flaggedOnly: parsedQuery.flaggedOnly,
+          limit: parsedQuery.limit,
         },
         ctx
       );
@@ -1060,12 +1064,12 @@ export async function dispatchProviderApiRequest(
     }
 
     if (routeKey === "GET /attendance") {
-      if (req.query.centerId && !isValidUuid(req.query.centerId)) {
-        throw new ProviderAuthError("INVALID_CENTER_ID", "Invalid centre ID.", 400);
-      }
+      const parsedQuery = providerAttendanceQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
       const data = await getProviderAttendanceOverview(
         provider,
-        { centerId: req.query.centerId },
+        { centerId: parsedQuery.centerId },
         ctx
       );
       return { status: 200, body: { success: true, data } };
@@ -1142,6 +1146,7 @@ export async function dispatchProviderApiRequest(
         segments[1],
         {
           centerId: parsed.centerId,
+          childId: parsed.childId,
           actualTimestamp: parsed.actualTimestamp
             ? new Date(parsed.actualTimestamp)
             : undefined,
@@ -1171,8 +1176,10 @@ export async function dispatchProviderApiRequest(
     // ==========================================
 
     if (routeKey === "GET /notifications") {
-      const limit = req.query.limit ? Number(req.query.limit) : 30;
-      const data = await listProviderNotifications(provider, limit);
+      const parsedQuery = providerListNotificationsQuerySchema.parse(
+        cleanQueryParams(req.query)
+      );
+      const data = await listProviderNotifications(provider, parsedQuery.limit);
       return { status: 200, body: { success: true, data } };
     }
 
@@ -1188,6 +1195,21 @@ export async function dispatchProviderApiRequest(
         status: 200,
         body: { success: true, data },
       };
+    }
+
+    // Reject malformed non-UUID resource IDs cleanly with 400 instead of 404
+    if (
+      segments.length >= 2 &&
+      ["centers", "caregivers", "shifts", "bookings", "notifications"].includes(
+        segments[0]!
+      ) &&
+      !isValidUuid(segments[1])
+    ) {
+      throw new ProviderAuthError(
+        "INVALID_RESOURCE_ID",
+        `Invalid ${segments[0]!.slice(0, -1)} identifier format.`,
+        400
+      );
     }
 
     return {

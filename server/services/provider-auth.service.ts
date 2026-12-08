@@ -45,7 +45,15 @@ export interface EligibleProviderRecord {
 const UNIFORM_PROVIDER_ELIGIBILITY_MESSAGE =
   "Access denied. This account is not an approved Little Steps childcare provider.";
 
-const inFlightProviderVerifications = new Set<string>();
+async function lockRowForUpdate<T>(queryBuilder: {
+  for?: (strength: "update") => Promise<T[]>;
+  then: PromiseLike<T[]>["then"];
+}): Promise<T[]> {
+  if (typeof queryBuilder.for === "function") {
+    return queryBuilder.for("update");
+  }
+  return queryBuilder as unknown as Promise<T[]>;
+}
 
 /**
  * Validates all Provider Portal sign-in eligibility rules:
@@ -165,111 +173,185 @@ export async function issueProviderOtpChallenge(params: {
   expiresInSeconds: number;
   resendCooldownSeconds: number;
 }> {
-  const { user, provider } = await verifyProviderEligibilityByEmail(
-    params.email,
-    {
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-      recordRejectionAudit: true,
+  const initialEligible = await verifyProviderEligibilityByEmail(params.email, {
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+    recordRejectionAudit: true,
+  });
+
+  // Serialize OTP issuance per provider organization using a PostgreSQL row-level
+  // `FOR UPDATE` lock on `providers` so concurrent requests across independent
+  // server instances cannot bypass resend cooldown or create overlapping active OTPs.
+  const issuedTx = await db.transaction(async (tx) => {
+    await lockRowForUpdate(
+      tx
+        .select({ id: providers.id })
+        .from(providers)
+        .where(eq(providers.id, initialEligible.provider.id))
+        .limit(1)
+    );
+
+    // Re-verify live eligibility under the exclusive lock
+    const { user, provider } = await verifyProviderEligibilityByEmail(
+      params.email,
+      {
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+        recordRejectionAudit: true,
+      },
+      tx
+    );
+
+    const now = new Date();
+    const recentChallenges = await tx
+      .select()
+      .from(providerOtpChallenges)
+      .where(
+        and(
+          eq(providerOtpChallenges.userId, user.id),
+          isNull(providerOtpChallenges.consumedAt),
+          isNull(providerOtpChallenges.invalidatedAt),
+          gt(providerOtpChallenges.expiresAt, now)
+        )
+      )
+      .orderBy(desc(providerOtpChallenges.createdAt))
+      .limit(1);
+
+    const latestActive = recentChallenges[0];
+    if (latestActive && latestActive.resendAvailableAt > now) {
+      const waitSeconds = Math.max(
+        1,
+        Math.ceil((latestActive.resendAvailableAt.getTime() - now.getTime()) / 1000)
+      );
+      throw new ProviderAuthError(
+        "OTP_RESEND_COOLDOWN",
+        `Please wait ${waitSeconds} seconds before requesting another verification code.`,
+        429
+      );
     }
-  );
-  const now = new Date();
 
-  const recentChallenges = await db
-    .select()
-    .from(providerOtpChallenges)
-    .where(
-      and(
-        eq(providerOtpChallenges.userId, user.id),
-        isNull(providerOtpChallenges.consumedAt),
-        isNull(providerOtpChallenges.invalidatedAt),
-        gt(providerOtpChallenges.expiresAt, now)
-      )
-    )
-    .orderBy(desc(providerOtpChallenges.createdAt))
-    .limit(1);
-
-  const latestActive = recentChallenges[0];
-  if (latestActive && latestActive.resendAvailableAt > now) {
-    const waitSeconds = Math.ceil(
-      (latestActive.resendAvailableAt.getTime() - now.getTime()) / 1000
-    );
-    throw new ProviderAuthError(
-      "OTP_RESEND_COOLDOWN",
-      `Please wait ${waitSeconds} seconds before requesting another verification code.`,
-      429
-    );
-  }
-
-  const otpCode = generateNumericOtp();
-  const otpHash = hashProviderOtp(user.email, otpCode);
-  const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
-  const resendAvailableAt = new Date(
-    now.getTime() + OTP_RESEND_COOLDOWN_SECONDS * 1000
-  );
-
-  // Invalidate prior active OTP challenges before creating the fresh one
-  await db
-    .update(providerOtpChallenges)
-    .set({ invalidatedAt: now })
-    .where(
-      and(
-        eq(providerOtpChallenges.userId, user.id),
-        isNull(providerOtpChallenges.consumedAt),
-        isNull(providerOtpChallenges.invalidatedAt)
-      )
+    const otpCode = generateNumericOtp();
+    const otpHash = hashProviderOtp(user.email, otpCode);
+    const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000);
+    const resendAvailableAt = new Date(
+      now.getTime() + OTP_RESEND_COOLDOWN_SECONDS * 1000
     );
 
-  const [createdChallenge] = await db
-    .insert(providerOtpChallenges)
-    .values({
-      userId: user.id,
-      providerId: provider.id,
-      email: user.email,
-      otpHash,
-      expiresAt,
-      attempts: 0,
-      maxAttempts: OTP_MAX_ATTEMPTS,
-      resendAvailableAt,
-      resendCount: params.isResend ? (latestActive?.resendCount ?? 0) + 1 : 0,
-      ipAddress: params.ipAddress ?? null,
-      userAgent: params.userAgent ?? null,
-    })
-    .returning();
+    // Atomically invalidate any prior unconsumed challenges before inserting the single new active challenge
+    await tx
+      .update(providerOtpChallenges)
+      .set({ invalidatedAt: now })
+      .where(
+        and(
+          eq(providerOtpChallenges.userId, user.id),
+          isNull(providerOtpChallenges.consumedAt),
+          isNull(providerOtpChallenges.invalidatedAt)
+        )
+      );
 
+    const [createdChallenge] = await tx
+      .insert(providerOtpChallenges)
+      .values({
+        userId: user.id,
+        providerId: provider.id,
+        email: user.email,
+        otpHash,
+        expiresAt,
+        attempts: 0,
+        maxAttempts: OTP_MAX_ATTEMPTS,
+        resendAvailableAt,
+        resendCount: params.isResend ? (latestActive?.resendCount ?? 0) + 1 : 0,
+        ipAddress: params.ipAddress ?? null,
+        userAgent: params.userAgent ?? null,
+      })
+      .returning();
+
+    if (!createdChallenge) {
+      throw new ProviderAuthError(
+        "OTP_ISSUE_FAILED",
+        "Unable to issue verification code right now.",
+        500
+      );
+    }
+
+    return {
+      user,
+      provider,
+      otpCode,
+      challengeId: createdChallenge.id,
+    };
+  });
+
+  // Deliver OTP email outside the DB lock so SMTP network latency never stalls DB connections.
+  // If delivery fails, invalidate this challenge immediately so the provider is not locked in cooldown.
   try {
     await sendProviderOtpEmail({
-      toEmail: user.email,
-      providerName: user.name,
-      organizationName: provider.organizationName,
-      otpCode,
+      toEmail: issuedTx.user.email,
+      providerName: issuedTx.user.name,
+      organizationName: issuedTx.provider.organizationName,
+      otpCode: issuedTx.otpCode,
       ipAddress: params.ipAddress,
     });
   } catch (mailErr) {
-    if (createdChallenge) {
+    try {
       await db
         .update(providerOtpChallenges)
         .set({ invalidatedAt: new Date() })
-        .where(eq(providerOtpChallenges.id, createdChallenge.id))
-        .catch(() => null);
+        .where(
+          and(
+            eq(providerOtpChallenges.id, issuedTx.challengeId),
+            isNull(providerOtpChallenges.consumedAt)
+          )
+        );
+    } catch {
+      // Best-effort challenge invalidation after mail failure
     }
+
+    try {
+      await recordAdminAuditLog({
+        adminUserId: issuedTx.user.id,
+        adminEmail: issuedTx.user.email,
+        action: "PROVIDER_OTP_DELIVERY_FAILED",
+        entityType: "PROVIDER_AUTH",
+        entityId: issuedTx.provider.id,
+        summary: `Failed to deliver Provider Portal OTP email for ${issuedTx.provider.organizationName}; challenge invalidated.`,
+        outcome: "FAILURE",
+        newState: {
+          actorType: "PROVIDER",
+          actorRole: "PROVIDER",
+          providerId: issuedTx.provider.id,
+          challengeId: issuedTx.challengeId,
+        },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      });
+    } catch {
+      // Never mask original mail delivery error
+    }
+
     throw mailErr;
   }
 
   await recordAdminAuditLog({
-    adminUserId: user.id,
-    adminEmail: user.email,
+    adminUserId: issuedTx.user.id,
+    adminEmail: issuedTx.user.email,
     action: params.isResend ? "PROVIDER_OTP_RESENT" : "PROVIDER_OTP_ISSUED",
     entityType: "PROVIDER_AUTH",
-    entityId: provider.id,
-    summary: `Issued Provider Portal login OTP for ${provider.organizationName}`,
+    entityId: issuedTx.provider.id,
+    summary: `Issued Provider Portal login OTP for ${issuedTx.provider.organizationName}`,
     outcome: "SUCCESS",
+    newState: {
+      actorType: "PROVIDER",
+      actorRole: "PROVIDER",
+      providerId: issuedTx.provider.id,
+      challengeId: issuedTx.challengeId,
+    },
     ipAddress: params.ipAddress,
     userAgent: params.userAgent,
   });
 
   return {
-    email: user.email,
+    email: issuedTx.user.email,
     expiresInSeconds: OTP_EXPIRY_MINUTES * 60,
     resendCooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
   };
@@ -286,204 +368,137 @@ export async function verifyProviderOtpAndCreateSession(params: {
   csrfToken: string;
   sessionMaxAgeSeconds: number;
 }> {
-  const { user, provider } = await verifyProviderEligibilityByEmail(
-    params.email,
-    {
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-      recordRejectionAudit: true,
-    }
-  );
+  const initialEligible = await verifyProviderEligibilityByEmail(params.email, {
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+    recordRejectionAudit: true,
+  });
 
-  const lockKey = `provider-otp-verify:${user.id}`;
-  if (inFlightProviderVerifications.has(lockKey)) {
-    throw new ProviderAuthError(
-      "OTP_VERIFICATION_IN_PROGRESS",
-      "A verification request is already in progress. Please retry shortly.",
-      409
+  const txOutcome = await db.transaction(async (tx) => {
+    // Database-level row lock serializes concurrent verification attempts and issuance races
+    // across all server instances (never relies on process-local memory locks).
+    await lockRowForUpdate(
+      tx
+        .select({ id: providers.id })
+        .from(providers)
+        .where(eq(providers.id, initialEligible.provider.id))
+        .limit(1)
     );
-  }
-  inFlightProviderVerifications.add(lockKey);
 
-  try {
+    const { user, provider } = await verifyProviderEligibilityByEmail(
+      params.email,
+      {
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+        recordRejectionAudit: true,
+      },
+      tx
+    );
+
     const now = new Date();
-    const txOutcome = await db.transaction(async (tx) => {
-      const activeList = await tx
-        .select()
-        .from(providerOtpChallenges)
-        .where(
-          and(
-            eq(providerOtpChallenges.userId, user.id),
-            isNull(providerOtpChallenges.consumedAt),
-            isNull(providerOtpChallenges.invalidatedAt)
-          )
+    const activeList = await tx
+      .select()
+      .from(providerOtpChallenges)
+      .where(
+        and(
+          eq(providerOtpChallenges.userId, user.id),
+          isNull(providerOtpChallenges.consumedAt),
+          isNull(providerOtpChallenges.invalidatedAt)
         )
-        .orderBy(desc(providerOtpChallenges.createdAt))
-        .limit(1);
+      )
+      .orderBy(desc(providerOtpChallenges.createdAt))
+      .limit(1);
 
-      const challenge = activeList[0];
-      if (!challenge) {
-        return {
-          ok: false as const,
-          error: new ProviderAuthError(
-            "OTP_NOT_FOUND",
-            "No active verification code found. Please request a new code.",
-            400
-          ),
-        };
-      }
+    const challenge = activeList[0];
+    if (!challenge) {
+      return {
+        ok: false as const,
+        error: new ProviderAuthError(
+          "OTP_NOT_FOUND",
+          "No active verification code found. Please request a new code.",
+          400
+        ),
+      };
+    }
 
-      if (challenge.expiresAt <= now) {
-        await tx
-          .update(providerOtpChallenges)
-          .set({ invalidatedAt: now })
-          .where(eq(providerOtpChallenges.id, challenge.id));
-        return {
-          ok: false as const,
-          error: new ProviderAuthError(
-            "OTP_EXPIRED",
-            "Verification code has expired. Please request a new code.",
-            400
-          ),
-        };
-      }
-
-      if (challenge.attempts >= challenge.maxAttempts) {
-        await tx
-          .update(providerOtpChallenges)
-          .set({ invalidatedAt: now })
-          .where(eq(providerOtpChallenges.id, challenge.id));
-        return {
-          ok: false as const,
-          error: new ProviderAuthError(
-            "OTP_MAX_ATTEMPTS_EXCEEDED",
-            "Maximum verification attempts exceeded. Please request a new code.",
-            429
-          ),
-        };
-      }
-
-      const validOtp = verifyProviderOtpHash(
-        user.email,
-        params.otp,
-        challenge.otpHash
-      );
-
-      if (!validOtp) {
-        const [incremented] = await tx
-          .update(providerOtpChallenges)
-          .set({
-            attempts: sql`${providerOtpChallenges.attempts} + 1`,
-          })
-          .where(
-            and(
-              eq(providerOtpChallenges.id, challenge.id),
-              isNull(providerOtpChallenges.consumedAt),
-              isNull(providerOtpChallenges.invalidatedAt)
-            )
-          )
-          .returning();
-
-        const nextAttempts = incremented?.attempts ?? challenge.attempts + 1;
-        const locked = nextAttempts >= challenge.maxAttempts;
-        if (locked) {
-          await tx
-            .update(providerOtpChallenges)
-            .set({ invalidatedAt: now })
-            .where(eq(providerOtpChallenges.id, challenge.id));
-        }
-
-        await recordAdminAuditLog(
-          {
-            adminUserId: user.id,
-            adminEmail: user.email,
-            action: "PROVIDER_OTP_VERIFICATION_FAILED",
-            entityType: "PROVIDER_AUTH",
-            entityId: provider.id,
-            summary: locked
-              ? `Provider OTP locked after ${nextAttempts} failed attempts for ${provider.organizationName}`
-              : `Invalid Provider OTP attempt (${nextAttempts}/${challenge.maxAttempts})`,
-            outcome: "DENIED",
-            ipAddress: params.ipAddress,
-            userAgent: params.userAgent,
-          },
-          tx
-        );
-
-        return {
-          ok: false as const,
-          error: new ProviderAuthError(
-            locked ? "OTP_MAX_ATTEMPTS_EXCEEDED" : "INVALID_OTP",
-            locked
-              ? "Maximum verification attempts exceeded. Please request a new code."
-              : `Invalid verification code. ${Math.max(0, challenge.maxAttempts - nextAttempts)} attempts remaining.`,
-            locked ? 429 : 400
-          ),
-        };
-      }
-
-      // Single-use atomic consumption guard
-      const consumedRows = await tx
+    if (challenge.expiresAt <= now) {
+      await tx
         .update(providerOtpChallenges)
-        .set({ consumedAt: now })
+        .set({ invalidatedAt: now })
+        .where(eq(providerOtpChallenges.id, challenge.id));
+      return {
+        ok: false as const,
+        error: new ProviderAuthError(
+          "OTP_EXPIRED",
+          "Verification code has expired. Please request a new code.",
+          400
+        ),
+      };
+    }
+
+    if (challenge.attempts >= challenge.maxAttempts) {
+      await tx
+        .update(providerOtpChallenges)
+        .set({ invalidatedAt: now })
+        .where(eq(providerOtpChallenges.id, challenge.id));
+      return {
+        ok: false as const,
+        error: new ProviderAuthError(
+          "OTP_MAX_ATTEMPTS_EXCEEDED",
+          "Maximum verification attempts exceeded. Please request a new code.",
+          429
+        ),
+      };
+    }
+
+    const validOtp = verifyProviderOtpHash(
+      user.email,
+      params.otp,
+      challenge.otpHash
+    );
+
+    if (!validOtp) {
+      const [incremented] = await tx
+        .update(providerOtpChallenges)
+        .set({
+          attempts: sql`${providerOtpChallenges.attempts} + 1`,
+        })
         .where(
           and(
             eq(providerOtpChallenges.id, challenge.id),
             isNull(providerOtpChallenges.consumedAt),
-            isNull(providerOtpChallenges.invalidatedAt),
-            gt(providerOtpChallenges.expiresAt, now),
-            lt(providerOtpChallenges.attempts, challenge.maxAttempts)
+            isNull(providerOtpChallenges.invalidatedAt)
           )
         )
-        .returning({ id: providerOtpChallenges.id });
-
-      if (consumedRows.length === 0) {
-        return {
-          ok: false as const,
-          error: new ProviderAuthError(
-            "OTP_ALREADY_CONSUMED",
-            "This verification code has already been used or invalidated.",
-            409
-          ),
-        };
-      }
-
-      const rawSessionToken = generateSessionToken();
-      const sessionTokenHash = hashProviderSessionToken(rawSessionToken);
-      const csrfToken = generateCsrfToken();
-      const sessionMaxAgeSeconds = PROVIDER_SESSION_TTL_HOURS * 60 * 60;
-      const sessionExpiresAt = new Date(
-        now.getTime() + sessionMaxAgeSeconds * 1000
-      );
-
-      const [createdSession] = await tx
-        .insert(providerSessions)
-        .values({
-          userId: user.id,
-          providerId: provider.id,
-          sessionTokenHash,
-          csrfToken,
-          ipAddress: params.ipAddress ?? null,
-          userAgent: params.userAgent ?? null,
-          expiresAt: sessionExpiresAt,
-          lastActiveAt: now,
-        })
         .returning();
 
-      await tx
-        .update(users)
-        .set({ lastLoginAt: now, updatedAt: now })
-        .where(eq(users.id, user.id));
+      const nextAttempts = incremented?.attempts ?? challenge.attempts + 1;
+      const locked = nextAttempts >= challenge.maxAttempts;
+      if (locked) {
+        await tx
+          .update(providerOtpChallenges)
+          .set({ invalidatedAt: now })
+          .where(eq(providerOtpChallenges.id, challenge.id));
+      }
 
       await recordAdminAuditLog(
         {
           adminUserId: user.id,
           adminEmail: user.email,
-          action: "PROVIDER_LOGIN_SUCCEEDED",
+          action: "PROVIDER_OTP_VERIFICATION_FAILED",
           entityType: "PROVIDER_AUTH",
           entityId: provider.id,
-          summary: `Provider user authenticated for ${provider.organizationName}`,
-          outcome: "SUCCESS",
+          summary: locked
+            ? `Provider OTP locked after ${nextAttempts} failed attempts for ${provider.organizationName}`
+            : `Invalid Provider OTP attempt (${nextAttempts}/${challenge.maxAttempts})`,
+          outcome: "DENIED",
+          newState: {
+            actorType: "PROVIDER",
+            actorRole: "PROVIDER",
+            providerId: provider.id,
+            attempts: nextAttempts,
+            locked,
+          },
           ipAddress: params.ipAddress,
           userAgent: params.userAgent,
         },
@@ -491,47 +506,133 @@ export async function verifyProviderOtpAndCreateSession(params: {
       );
 
       return {
-        ok: true as const,
-        session: createdSession!,
-        rawSessionToken,
-        csrfToken,
-        sessionMaxAgeSeconds,
-        sessionExpiresAt,
+        ok: false as const,
+        error: new ProviderAuthError(
+          locked ? "OTP_MAX_ATTEMPTS_EXCEEDED" : "INVALID_OTP",
+          locked
+            ? "Maximum verification attempts exceeded. Please request a new code."
+            : `Invalid verification code. ${Math.max(0, challenge.maxAttempts - nextAttempts)} attempts remaining.`,
+          locked ? 429 : 400
+        ),
       };
-    });
-
-    if (!txOutcome.ok) {
-      throw txOutcome.error;
     }
 
-    const authenticatedProvider: AuthenticatedProvider = {
-      userId: user.id,
-      email: user.email,
-      name: user.name,
-      phone: user.phone,
-      status: user.status,
-      providerId: provider.id,
-      organizationName: provider.organizationName,
-      registrationNumber: provider.registrationNumber,
-      verificationStatus: provider.verificationStatus,
-      subscriptionTier: provider.subscriptionTier,
-      subscriptionActive: provider.subscriptionActive,
-      isPublished: provider.isPublished,
-      sessionId: txOutcome.session.id,
-      csrfToken: txOutcome.csrfToken,
-      lastLoginAt: now.toISOString(),
-      sessionExpiresAt: txOutcome.sessionExpiresAt.toISOString(),
-    };
+    // Single-use atomic consumption guard
+    const consumedRows = await tx
+      .update(providerOtpChallenges)
+      .set({ consumedAt: now })
+      .where(
+        and(
+          eq(providerOtpChallenges.id, challenge.id),
+          isNull(providerOtpChallenges.consumedAt),
+          isNull(providerOtpChallenges.invalidatedAt),
+          gt(providerOtpChallenges.expiresAt, now),
+          lt(providerOtpChallenges.attempts, challenge.maxAttempts)
+        )
+      )
+      .returning({ id: providerOtpChallenges.id });
+
+    if (consumedRows.length === 0) {
+      return {
+        ok: false as const,
+        error: new ProviderAuthError(
+          "OTP_ALREADY_CONSUMED",
+          "This verification code has already been used or invalidated.",
+          409
+        ),
+      };
+    }
+
+    const rawSessionToken = generateSessionToken();
+    const sessionTokenHash = hashProviderSessionToken(rawSessionToken);
+    const csrfToken = generateCsrfToken();
+    const sessionMaxAgeSeconds = PROVIDER_SESSION_TTL_HOURS * 60 * 60;
+    const sessionExpiresAt = new Date(
+      now.getTime() + sessionMaxAgeSeconds * 1000
+    );
+
+    const [createdSession] = await tx
+      .insert(providerSessions)
+      .values({
+        userId: user.id,
+        providerId: provider.id,
+        sessionTokenHash,
+        csrfToken,
+        ipAddress: params.ipAddress ?? null,
+        userAgent: params.userAgent ?? null,
+        expiresAt: sessionExpiresAt,
+        lastActiveAt: now,
+      })
+      .returning();
+
+    await tx
+      .update(users)
+      .set({ lastLoginAt: now, updatedAt: now })
+      .where(eq(users.id, user.id));
+
+    await recordAdminAuditLog(
+      {
+        adminUserId: user.id,
+        adminEmail: user.email,
+        action: "PROVIDER_LOGIN_SUCCEEDED",
+        entityType: "PROVIDER_AUTH",
+        entityId: provider.id,
+        summary: `Provider user authenticated for ${provider.organizationName}`,
+        outcome: "SUCCESS",
+        newState: {
+          actorType: "PROVIDER",
+          actorRole: "PROVIDER",
+          providerId: provider.id,
+          sessionId: createdSession?.id ?? null,
+        },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      },
+      tx
+    );
 
     return {
-      provider: authenticatedProvider,
-      sessionToken: txOutcome.rawSessionToken,
-      csrfToken: txOutcome.csrfToken,
-      sessionMaxAgeSeconds: txOutcome.sessionMaxAgeSeconds,
+      ok: true as const,
+      user,
+      provider,
+      now,
+      session: createdSession!,
+      rawSessionToken,
+      csrfToken,
+      sessionMaxAgeSeconds,
+      sessionExpiresAt,
     };
-  } finally {
-    inFlightProviderVerifications.delete(lockKey);
+  });
+
+  if (!txOutcome.ok) {
+    throw txOutcome.error;
   }
+
+  const authenticatedProvider: AuthenticatedProvider = {
+    userId: txOutcome.user.id,
+    email: txOutcome.user.email,
+    name: txOutcome.user.name,
+    phone: txOutcome.user.phone,
+    status: txOutcome.user.status,
+    providerId: txOutcome.provider.id,
+    organizationName: txOutcome.provider.organizationName,
+    registrationNumber: txOutcome.provider.registrationNumber,
+    verificationStatus: txOutcome.provider.verificationStatus,
+    subscriptionTier: txOutcome.provider.subscriptionTier,
+    subscriptionActive: txOutcome.provider.subscriptionActive,
+    isPublished: txOutcome.provider.isPublished,
+    sessionId: txOutcome.session.id,
+    csrfToken: txOutcome.csrfToken,
+    lastLoginAt: txOutcome.now.toISOString(),
+    sessionExpiresAt: txOutcome.sessionExpiresAt.toISOString(),
+  };
+
+  return {
+    provider: authenticatedProvider,
+    sessionToken: txOutcome.rawSessionToken,
+    csrfToken: txOutcome.csrfToken,
+    sessionMaxAgeSeconds: txOutcome.sessionMaxAgeSeconds,
+  };
 }
 
 /**

@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, gt, gte, inArray, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "../../config/db";
 import {
   attendanceEvents,
   authorizedPickups,
   bookings,
+  capacityRules,
   caregiverAssignments,
   caregivers,
   caregiverShifts,
@@ -15,7 +16,6 @@ import {
   verificationDocuments,
 } from "../../config/schema";
 import type {
-  AuthenticatedAdmin,
   BookingPaymentStatus,
   BookingStatus,
   CaregiverVerificationStatus,
@@ -26,6 +26,7 @@ import type {
   AuthenticatedProvider,
   ProviderBookingListItem,
   ProviderCaregiverRecord,
+  ProviderCenterFutureAvailability,
   ProviderCenterSummary,
   ProviderDashboardData,
   ProviderNotificationRecord,
@@ -67,9 +68,18 @@ import {
   listCaregiverShifts,
   updateCaregiverShift,
 } from "./caregiver-scheduling.service";
+import {
+  type ProviderOperationActor,
+  toProviderOperationActor,
+} from "../security/operation-actor";
 import { listChildAuthorizedPickups } from "./pickup-authorization.service";
 import { ProviderAuthError } from "./provider-auth.service";
-import { isValidIanaTimeZone } from "./timezone.utils";
+import {
+  addCalendarDays,
+  isValidIanaTimeZone,
+  localWallTimeToUtc,
+  utcToZonedParts,
+} from "./timezone.utils";
 
 export interface ProviderRequestContext {
   ipAddress?: string;
@@ -77,32 +87,19 @@ export interface ProviderRequestContext {
 }
 
 /**
- * Adapts an authenticated Provider Portal session into the scoped actor context
- * accepted by existing Phase 3 / 3.2 booking, scheduling, and attendance engines.
+ * Adapts an authenticated Provider Portal session into an explicit,
+ * role-discriminated `ProviderOperationActor` (`actorType: "PROVIDER"`,
+ * `role: "PROVIDER"`, `permissions: []`).
  *
  * SECURITY INVARIANT:
- * - Grants ZERO admin permissions (`permissions: []`).
- * - Always paired with `actingProviderId: provider.providerId` so idempotency records
- *   persist `actorId = provider.userId`, `providerId = provider.providerId`, and
- *   `attendance_events.performedByRole = "PROVIDER"`.
+ * - NEVER assigns `role: "ADMIN"` or any administrative permission.
+ * - Preserves `userId` (`users.id`) and `providerId` (`providers.id`) so shared
+ *   services enforce provider-scoped authorization, idempotency, and audit attribution.
  */
-function toScopedProviderActor(
+export function toScopedProviderActor(
   provider: AuthenticatedProvider
-): AuthenticatedAdmin {
-  return {
-    id: provider.userId,
-    email: provider.email,
-    name: provider.name,
-    role: "ADMIN",
-    status: provider.status,
-    department: "Provider Operations",
-    title: provider.organizationName,
-    permissions: [],
-    lastLoginAt: provider.lastLoginAt,
-    sessionId: provider.sessionId,
-    csrfToken: provider.csrfToken,
-    sessionExpiresAt: provider.sessionExpiresAt,
-  };
+): ProviderOperationActor {
+  return toProviderOperationActor(provider);
 }
 
 async function auditCrossTenantDenial(
@@ -416,19 +413,213 @@ async function enrichProviderBookingRows(
   });
 }
 
+function computeLocalDayBoundsUtc(
+  now: Date,
+  timeZone: string | null | undefined
+): { startUtc: Date; endUtc: Date } {
+  if (isValidIanaTimeZone(timeZone)) {
+    try {
+      const tz = timeZone!.trim();
+      const parts = utcToZonedParts(now, tz);
+      const startUtc = localWallTimeToUtc({
+        year: parts.year,
+        month: parts.month,
+        day: parts.day,
+        hour: 0,
+        minute: 0,
+        timeZone: tz,
+      }).utcDate;
+      const nextDay = addCalendarDays(parts.year, parts.month, parts.day, 1);
+      const endUtc = localWallTimeToUtc({
+        year: nextDay.year,
+        month: nextDay.month,
+        day: nextDay.day,
+        hour: 0,
+        minute: 0,
+        timeZone: tz,
+      }).utcDate;
+      if (endUtc.getTime() > startUtc.getTime()) {
+        return { startUtc, endUtc };
+      }
+    } catch {
+      // Fallback safely to UTC day window on DST edge anomaly
+    }
+  }
+  const startUtc = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0)
+  );
+  return {
+    startUtc,
+    endUtc: new Date(startUtc.getTime() + 24 * 60 * 60_000),
+  };
+}
+
+function resolveDefaultFutureAvailabilityWindow(now: Date): {
+  windowStart: Date;
+  windowEnd: Date;
+} {
+  // Next full UTC hour for a clean 2-hour forward-looking bookability snapshot
+  const nextHourMs = Math.ceil((now.getTime() + 60_000) / 3_600_000) * 3_600_000;
+  const windowStart = new Date(nextHourMs);
+  const windowEnd = new Date(nextHourMs + 2 * 3_600_000);
+  return { windowStart, windowEnd };
+}
+
+async function computeAuthoritativeCenterFutureAvailability(params: {
+  center: {
+    id: string;
+    name: string;
+    approvedCapacity: number;
+    timezone: string | null;
+    verificationStatus: string;
+    listingStatus: string;
+  };
+  activeAgeGroups: string[];
+  windowStart: Date;
+  windowEnd: Date;
+  now: Date;
+}): Promise<ProviderCenterFutureAvailability> {
+  const { center, activeAgeGroups, windowStart, windowEnd, now } = params;
+  const base = {
+    windowStart: windowStart.toISOString(),
+    windowEnd: windowEnd.toISOString(),
+  };
+
+  if (
+    !isValidIanaTimeZone(center.timezone) ||
+    activeAgeGroups.length === 0 ||
+    center.verificationStatus !== "APPROVED" ||
+    center.listingStatus !== "ACTIVE"
+  ) {
+    const reasons: string[] = [];
+    if (center.verificationStatus !== "APPROVED") {
+      reasons.push(`Centre verification status is ${center.verificationStatus}.`);
+    }
+    if (center.listingStatus !== "ACTIVE") {
+      reasons.push(`Centre listing status is ${center.listingStatus}.`);
+    }
+    if (!isValidIanaTimeZone(center.timezone)) {
+      reasons.push("Centre timezone is not configured.");
+    }
+    if (activeAgeGroups.length === 0) {
+      reasons.push("No active age-group capacity rules configured.");
+    }
+    return {
+      ...base,
+      effectiveCenterCapacity: center.approvedCapacity,
+      reservedOrHeldPlaces: 0,
+      remainingReservedCapacity: 0,
+      bookablePlaces: 0,
+      staffingShortage: false,
+      status: "SETUP_INCOMPLETE",
+      reasons,
+    };
+  }
+
+  const utilization = await getCenterCapacityOverview({
+    centerId: center.id,
+    startTime: windowStart,
+    endTime: windowEnd,
+  });
+
+  const groupChecks = await Promise.all(
+    activeAgeGroups.map((ageGroup) =>
+      checkCenterAvailability({
+        centerId: center.id,
+        startTime: windowStart,
+        endTime: windowEnd,
+        careType: "HOURLY",
+        ageGroup,
+        childrenCount: 1,
+        now,
+      }).catch(() => null)
+    )
+  );
+
+  let sumBookableAcrossGroups = 0;
+  let anyStaffingShortage = false;
+  let anyCapacityExhausted = false;
+  let anyClosedOrHoursBlocked = false;
+  const reasonSet = new Set<string>();
+
+  for (const check of groupChecks) {
+    if (!check) continue;
+    if (check.available) {
+      sumBookableAcrossGroups += Math.max(0, check.remainingEligibleCapacity);
+    } else {
+      for (const r of check.unavailabilityReasons) {
+        if (reasonSet.size < 3) reasonSet.add(r);
+      }
+      if (
+        check.staffingCoverage &&
+        !check.staffingCoverage.sufficient &&
+        check.centerCapacity.remainingCapacity > 0 &&
+        check.ageGroupCapacity.remainingCapacity > 0
+      ) {
+        anyStaffingShortage = true;
+      }
+      if (
+        check.centerCapacity.remainingCapacity <= 0 ||
+        check.ageGroupCapacity.remainingCapacity <= 0
+      ) {
+        anyCapacityExhausted = true;
+      }
+      if (
+        check.unavailabilityReasons.some((r) =>
+          /closed|operating hours|outside|blackout|closure|exception/i.test(r)
+        )
+      ) {
+        anyClosedOrHoursBlocked = true;
+      }
+    }
+  }
+
+  const bookablePlaces = Math.min(
+    Math.max(0, utilization.remainingReservedCapacity),
+    sumBookableAcrossGroups
+  );
+
+  let status: ProviderCenterFutureAvailability["status"] = "AVAILABLE";
+  if (bookablePlaces === 0) {
+    if (utilization.remainingReservedCapacity <= 0 || anyCapacityExhausted) {
+      status = "FULLY_BOOKED";
+    } else if (anyStaffingShortage) {
+      status = "STAFFING_LIMITED";
+    } else if (anyClosedOrHoursBlocked) {
+      status = "CLOSED";
+    } else {
+      status = "CLOSED";
+    }
+  }
+
+  return {
+    ...base,
+    effectiveCenterCapacity: utilization.effectiveCenterCapacity,
+    reservedOrHeldPlaces: utilization.peakReservedUnits,
+    remainingReservedCapacity: utilization.remainingReservedCapacity,
+    bookablePlaces,
+    staffingShortage: anyStaffingShortage,
+    status,
+    reasons: Array.from(reasonSet),
+  };
+}
+
 // ============================================================================
 // 1. Provider Operational Dashboard (Scoped SQL Aggregations)
 // ============================================================================
 
 export async function getProviderDashboard(
   provider: AuthenticatedProvider,
-  options?: { now?: Date }
+  options?: {
+    now?: Date;
+    availabilityWindowStart?: Date;
+    availabilityWindowEnd?: Date;
+  }
 ): Promise<ProviderDashboardData> {
   const now = options?.now ?? new Date();
-  const startOfTodayUtc = new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0)
-  );
-  const endOfTodayUtc = new Date(startOfTodayUtc.getTime() + 24 * 60 * 60_000);
+  const defaultWindow = resolveDefaultFutureAvailabilityWindow(now);
+  const windowStart = options?.availabilityWindowStart ?? defaultWindow.windowStart;
+  const windowEnd = options?.availabilityWindowEnd ?? defaultWindow.windowEnd;
 
   const [providerRowRows, ownedCenters] = await Promise.all([
     db
@@ -454,57 +645,90 @@ export async function getProviderDashboard(
   const prov = providerRowRows[0];
   const centerIds = ownedCenters.map((c) => c.id);
 
-  // Scoped SQL aggregates across owned centres & bookings
+  // Build per-centre timezone-sensitive local-day attendance predicate
+  const perCenterTodayPredicates = ownedCenters.map((c) => {
+    const { startUtc, endUtc } = computeLocalDayBoundsUtc(now, c.timezone);
+    return and(
+      eq(attendanceEvents.centerId, c.id),
+      gte(attendanceEvents.eventTimestamp, startUtc),
+      lt(attendanceEvents.eventTimestamp, endUtc)
+    );
+  });
+
+  // Scoped SQL aggregates — zero unbounded booking/attendance/notification table loads!
   const [
-    caregiverRows,
-    providerBookings,
-    todayEvents,
+    bookingAggRows,
+    occupancyByCenterRows,
+    caregiverAggRows,
+    todayEventAggRows,
     recentBookingRows,
+    unreadNotificationAggRows,
     notificationRows,
+    centerCapacityRuleRows,
   ] = await Promise.all([
-    centerIds.length > 0
-      ? db
-          .select({
-            id: caregivers.id,
-            centerId: caregivers.centerId,
-            isActive: caregivers.isActive,
-            backgroundCheckStatus: caregivers.backgroundCheckStatus,
-            verificationExpiresAt: caregivers.verificationExpiresAt,
-          })
-          .from(caregivers)
-          .where(inArray(caregivers.centerId, centerIds))
-      : Promise.resolve([]),
     db
       .select({
-        id: bookings.id,
-        centerId: bookings.centerId,
-        status: bookings.status,
-        startTime: bookings.startTime,
-        endTime: bookings.endTime,
-        staffingFlagged: bookings.staffingFlagged,
+        upcomingBookings: sql<number>`count(*) filter (where ${bookings.status} in ('REQUESTED', 'CONFIRMED') and ${bookings.endTime} >= ${now})::int`,
+        pendingBookingConfirmations: sql<number>`count(*) filter (where ${bookings.status} = 'REQUESTED' and ${bookings.endTime} >= ${now})::int`,
+        staffingFlaggedBookings: sql<number>`count(*) filter (where ${bookings.staffingFlagged} = true and ${bookings.status} in ('CONFIRMED', 'CHECKED_IN'))::int`,
+        currentCheckedInTotal: sql<number>`count(*) filter (where ${bookings.status} = 'CHECKED_IN')::int`,
       })
       .from(bookings)
       .where(eq(bookings.providerId, provider.providerId)),
     centerIds.length > 0
       ? db
           .select({
-            eventType: attendanceEvents.eventType,
+            centerId: bookings.centerId,
+            checkedInCount: sql<number>`count(*)::int`,
+          })
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.providerId, provider.providerId),
+              eq(bookings.status, "CHECKED_IN")
+            )
+          )
+          .groupBy(bookings.centerId)
+      : Promise.resolve([]),
+    centerIds.length > 0
+      ? db
+          .select({
+            activeCaregivers: sql<number>`count(*) filter (where ${caregivers.isActive} = true)::int`,
+            verifiedCaregivers: sql<number>`count(*) filter (where ${caregivers.isActive} = true and ${caregivers.backgroundCheckStatus} = 'VERIFIED' and (${caregivers.verificationExpiresAt} is null or ${caregivers.verificationExpiresAt} > ${now}))::int`,
+          })
+          .from(caregivers)
+          .where(inArray(caregivers.centerId, centerIds))
+      : Promise.resolve([{ activeCaregivers: 0, verifiedCaregivers: 0 }]),
+    perCenterTodayPredicates.length > 0
+      ? db
+          .select({
+            todayCheckIns: sql<number>`count(*) filter (where ${attendanceEvents.eventType} in ('CHECK_IN', 'LATE_CHECK_IN'))::int`,
+            todayCheckOuts: sql<number>`count(*) filter (where ${attendanceEvents.eventType} in ('CHECK_OUT', 'LATE_PICKUP'))::int`,
           })
           .from(attendanceEvents)
           .where(
-            and(
-              inArray(attendanceEvents.centerId, centerIds),
-              gte(attendanceEvents.eventTimestamp, startOfTodayUtc),
-              lt(attendanceEvents.eventTimestamp, endOfTodayUtc)
-            )
+            perCenterTodayPredicates.length === 1
+              ? perCenterTodayPredicates[0]!
+              : or(...perCenterTodayPredicates)
           )
-      : Promise.resolve([]),
+      : Promise.resolve([{ todayCheckIns: 0, todayCheckOuts: 0 }]),
     db
       .select()
       .from(bookings)
       .where(eq(bookings.providerId, provider.providerId))
       .orderBy(desc(bookings.startTime))
       .limit(8),
+    db
+      .select({
+        unreadCount: sql<number>`count(*)::int`,
+      })
+      .from(notifications)
+      .where(
+        and(
+          eq(notifications.recipientUserId, provider.userId),
+          eq(notifications.isRead, false)
+        )
+      ),
     db
       .select({
         id: notifications.id,
@@ -520,69 +744,87 @@ export async function getProviderDashboard(
       .where(eq(notifications.recipientUserId, provider.userId))
       .orderBy(desc(notifications.createdAt))
       .limit(10),
+    centerIds.length > 0
+      ? db
+          .select({
+            centerId: capacityRules.centerId,
+            ageGroup: capacityRules.ageGroup,
+          })
+          .from(capacityRules)
+          .where(
+            and(
+              inArray(capacityRules.centerId, centerIds),
+              eq(capacityRules.isActive, true)
+            )
+          )
+      : Promise.resolve([]),
   ]);
 
-  // Live physical occupancy per centre strictly from CHECKED_IN bookings
+  const bookingAgg = bookingAggRows[0];
+  const upcomingBookings = Number(bookingAgg?.upcomingBookings ?? 0);
+  const pendingBookingConfirmations = Number(
+    bookingAgg?.pendingBookingConfirmations ?? 0
+  );
+  const staffingFlaggedBookings = Number(
+    bookingAgg?.staffingFlaggedBookings ?? 0
+  );
+
   const liveOccupancyByCenter = new Map<string, number>();
-  let upcomingBookings = 0;
-  let pendingBookingConfirmations = 0;
-  let staffingFlaggedBookings = 0;
+  for (const row of occupancyByCenterRows) {
+    liveOccupancyByCenter.set(row.centerId, Number(row.checkedInCount ?? 0));
+  }
 
-  for (const b of providerBookings) {
-    if (b.status === "CHECKED_IN") {
-      liveOccupancyByCenter.set(
-        b.centerId,
-        (liveOccupancyByCenter.get(b.centerId) ?? 0) + 1
-      );
-    }
-    if (
-      (b.status === "REQUESTED" || b.status === "CONFIRMED") &&
-      b.endTime >= now
-    ) {
-      upcomingBookings++;
-    }
-    if (b.status === "REQUESTED" && b.endTime >= now) {
-      pendingBookingConfirmations++;
-    }
-    if (
-      b.staffingFlagged &&
-      (b.status === "CONFIRMED" || b.status === "CHECKED_IN")
-    ) {
-      staffingFlaggedBookings++;
+  const todayCheckIns = Number(todayEventAggRows[0]?.todayCheckIns ?? 0);
+  const todayCheckOuts = Number(todayEventAggRows[0]?.todayCheckOuts ?? 0);
+
+  const activeCaregivers = Number(caregiverAggRows[0]?.activeCaregivers ?? 0);
+  const verifiedCaregivers = Number(
+    caregiverAggRows[0]?.verifiedCaregivers ?? 0
+  );
+  const unverifiedCaregivers = Math.max(0, activeCaregivers - verifiedCaregivers);
+
+  const unreadNotifications = Number(
+    unreadNotificationAggRows[0]?.unreadCount ?? 0
+  );
+
+  const ageGroupsByCenter = new Map<string, string[]>();
+  for (const rule of centerCapacityRuleRows) {
+    const existing = ageGroupsByCenter.get(rule.centerId) ?? [];
+    if (!existing.includes(rule.ageGroup)) {
+      existing.push(rule.ageGroup);
+      ageGroupsByCenter.set(rule.centerId, existing);
     }
   }
 
-  let todayCheckIns = 0;
-  let todayCheckOuts = 0;
-  for (const ev of todayEvents) {
-    if (ev.eventType === "CHECK_IN" || ev.eventType === "LATE_CHECK_IN") {
-      todayCheckIns++;
-    } else if (ev.eventType === "CHECK_OUT" || ev.eventType === "LATE_PICKUP") {
-      todayCheckOuts++;
-    }
-  }
-
-  let activeCaregivers = 0;
-  let verifiedCaregivers = 0;
-  let unverifiedCaregivers = 0;
-  for (const cg of caregiverRows) {
-    if (cg.isActive) activeCaregivers++;
-    const isVerified =
-      cg.isActive &&
-      cg.backgroundCheckStatus === "VERIFIED" &&
-      (!cg.verificationExpiresAt || cg.verificationExpiresAt > now);
-    if (isVerified) verifiedCaregivers++;
-    else if (cg.isActive) unverifiedCaregivers++;
-  }
+  // Authoritative per-centre future availability via availability & capacity services
+  const futureAvailabilities = await Promise.all(
+    ownedCenters.map((c) =>
+      computeAuthoritativeCenterFutureAvailability({
+        center: c,
+        activeAgeGroups: ageGroupsByCenter.get(c.id) ?? [],
+        windowStart,
+        windowEnd,
+        now,
+      })
+    )
+  );
 
   let totalApprovedCapacity = 0;
   let totalCurrentOccupancy = 0;
+  let totalFutureBookableCapacity = 0;
+  let centersWithStaffingShortage = 0;
+  let fullyBookedCenters = 0;
   let centersMissingTimezone = 0;
 
-  const centersOverview = ownedCenters.map((c) => {
+  const centersOverview = ownedCenters.map((c, idx) => {
     const liveOcc = liveOccupancyByCenter.get(c.id) ?? 0;
+    const physicalFree = Math.max(0, c.approvedCapacity - liveOcc);
+    const futureAvailability = futureAvailabilities[idx]!;
     totalApprovedCapacity += c.approvedCapacity;
     totalCurrentOccupancy += liveOcc;
+    totalFutureBookableCapacity += futureAvailability.bookablePlaces;
+    if (futureAvailability.staffingShortage) centersWithStaffingShortage++;
+    if (futureAvailability.status === "FULLY_BOOKED") fullyBookedCenters++;
     if (!isValidIanaTimeZone(c.timezone)) {
       centersMissingTimezone++;
     }
@@ -590,15 +832,18 @@ export async function getProviderDashboard(
       id: c.id,
       name: c.name,
       city: c.city,
+      timezone: c.timezone,
       listingStatus: c.listingStatus as CenterListingStatus,
       verificationStatus: c.verificationStatus as VerificationStatus,
       approvedCapacity: c.approvedCapacity,
       livePhysicalOccupancy: liveOcc,
-      availableCapacity: Math.max(0, c.approvedCapacity - liveOcc),
+      physicalFreeSpaces: physicalFree,
+      availableCapacity: futureAvailability.bookablePlaces,
       utilizationPercent:
         c.approvedCapacity > 0
           ? Math.round((liveOcc / c.approvedCapacity) * 100)
           : 0,
+      futureAvailability,
     };
   });
 
@@ -645,7 +890,6 @@ export async function getProviderDashboard(
   }
 
   const recentBookings = await enrichProviderBookingRows(recentBookingRows);
-  const unreadNotifications = notificationRows.filter((n) => !n.isRead).length;
 
   return {
     provider: {
@@ -668,10 +912,18 @@ export async function getProviderDashboard(
       todayCheckOuts,
       currentOccupancy: totalCurrentOccupancy,
       approvedCapacity: totalApprovedCapacity,
-      availableCapacity: Math.max(
+      physicalFreeSpaces: Math.max(
         0,
         totalApprovedCapacity - totalCurrentOccupancy
       ),
+      futureBookableCapacity: totalFutureBookableCapacity,
+      availableCapacity: totalFutureBookableCapacity,
+      availabilityWindow: {
+        startTime: windowStart.toISOString(),
+        endTime: windowEnd.toISOString(),
+      },
+      centersWithStaffingShortage,
+      fullyBookedCenters,
       pendingBookingConfirmations,
       staffingFlaggedBookings,
       unreadNotifications,
@@ -1719,6 +1971,44 @@ export async function getProviderAttendanceOverview(
   };
 }
 
+async function assertAttendanceIdentifiersMatchBooking(
+  provider: AuthenticatedProvider,
+  booking: typeof bookings.$inferSelect,
+  input: { centerId?: string; childId?: string },
+  ctx?: ProviderRequestContext
+): Promise<void> {
+  if (input.centerId && input.centerId !== booking.centerId) {
+    const [suppliedCenter] = await db
+      .select({ id: centers.id, providerId: centers.providerId })
+      .from(centers)
+      .where(eq(centers.id, input.centerId))
+      .limit(1);
+
+    if (suppliedCenter && suppliedCenter.providerId !== provider.providerId) {
+      await auditCrossTenantDenial(provider, "CENTER", input.centerId, ctx);
+      throw new ProviderAuthError(
+        "PROVIDER_RESOURCE_FORBIDDEN",
+        "Access denied. The supplied daycare centre does not belong to your provider organization.",
+        403
+      );
+    }
+
+    throw new ProviderAuthError(
+      "BOOKING_CENTER_MISMATCH",
+      "The supplied centre ID does not match the daycare centre for this booking.",
+      400
+    );
+  }
+
+  if (input.childId && input.childId !== booking.childId) {
+    throw new ProviderAuthError(
+      "BOOKING_CHILD_MISMATCH",
+      "The supplied child ID does not match the child assigned to this booking.",
+      400
+    );
+  }
+}
+
 export async function providerCheckInChild(
   provider: AuthenticatedProvider,
   bookingId: string,
@@ -1734,13 +2024,12 @@ export async function providerCheckInChild(
   ctx?: ProviderRequestContext
 ) {
   const { booking } = await assertProviderOwnsBooking(provider, bookingId, ctx);
-  if (input.centerId && input.centerId !== booking.centerId) {
-    await assertProviderOwnsCenter(provider, input.centerId, ctx);
-  }
+  await assertAttendanceIdentifiersMatchBooking(provider, booking, input, ctx);
+
   return checkInChild({
     bookingId: booking.id,
     centerId: booking.centerId,
-    childId: input.childId ?? booking.childId,
+    childId: booking.childId,
     actualTimestamp: input.actualTimestamp,
     authorizedGuardianName: input.authorizedGuardianName,
     authorizedGuardianRelationship: input.authorizedGuardianRelationship,
@@ -1769,6 +2058,7 @@ export async function providerCheckOutChild(
   bookingId: string,
   input: {
     centerId?: string;
+    childId?: string;
     actualTimestamp?: Date;
     authorizedGuardianName: string;
     authorizedGuardianRelationship: string;
@@ -1800,6 +2090,11 @@ export async function providerCheckOutChild(
       entityId: booking.id,
       summary: `Blocked attempt by provider ${provider.organizationName} to invoke an administrative emergency pickup override on booking ${booking.bookingReference}.`,
       outcome: "DENIED",
+      newState: {
+        actorType: "PROVIDER",
+        actorRole: "PROVIDER",
+        providerId: provider.providerId,
+      },
       ipAddress: ctx?.ipAddress,
       userAgent: ctx?.userAgent,
     });
@@ -1810,9 +2105,12 @@ export async function providerCheckOutChild(
     );
   }
 
+  await assertAttendanceIdentifiersMatchBooking(provider, booking, input, ctx);
+
   return checkOutChild({
     bookingId: booking.id,
     centerId: booking.centerId,
+    childId: booking.childId,
     actualTimestamp: input.actualTimestamp,
     authorizedGuardianName: input.authorizedGuardianName,
     authorizedGuardianRelationship: input.authorizedGuardianRelationship,

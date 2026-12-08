@@ -30,6 +30,10 @@ import {
   getOtpHmacSecretKey,
 } from "../security/crypto";
 
+import {
+  assertAdminOperationActor,
+  type OperationalCaller,
+} from "../security/operation-actor";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import { flushBookingNotificationOutbox } from "./booking-notifications.service";
@@ -1941,7 +1945,7 @@ export async function verifyCheckoutPickupInsideTx(
       identityDocumentVerified?: boolean;
       identityVerificationNotes?: string;
     } | null;
-    admin: AuthenticatedAdmin;
+    admin: OperationalCaller;
     ipAddress?: string;
     userAgent?: string;
   }
@@ -1951,6 +1955,18 @@ export async function verifyCheckoutPickupInsideTx(
       "UNAUTHORIZED_PICKUP",
       "Checkout blocked: physical identity and pickup authorization must be explicitly verified before releasing a child.",
       403
+    );
+  }
+
+  // Defense-in-depth: providers can NEVER supply emergencyOverride or ADMIN_VERIFIED_OVERRIDE
+  if (
+    params.pickupVerificationMethod === "ADMIN_VERIFIED_OVERRIDE" ||
+    (params.emergencyOverride !== undefined && params.emergencyOverride !== null)
+  ) {
+    assertAdminOperationActor(
+      params.admin,
+      "Providers cannot approve or execute emergency pickup overrides. Two-administrator approval is required.",
+      "PROVIDER_EMERGENCY_OVERRIDE_FORBIDDEN"
     );
   }
 
@@ -1972,6 +1988,11 @@ export async function verifyCheckoutPickupInsideTx(
 
   // Path C: Controlled Two-Person Emergency Pickup Override (Stage C Consumption)
   if (params.pickupVerificationMethod === "ADMIN_VERIFIED_OVERRIDE") {
+    const verifiedAdminActor = assertAdminOperationActor(
+      params.admin,
+      "Providers cannot approve or execute emergency pickup overrides. Two-administrator approval is required.",
+      "PROVIDER_EMERGENCY_OVERRIDE_FORBIDDEN"
+    );
     const consumed = await consumeApprovedEmergencyPickupInsideTx(tx, {
       emergencyRequestId: params.emergencyOverride?.emergencyRequestId ?? null,
       bookingId: params.bookingId,
@@ -1985,7 +2006,7 @@ export async function verifyCheckoutPickupInsideTx(
       authorizedGuardianRelationship: params.authorizedGuardianRelationship,
       identityDocumentVerified:
         params.emergencyOverride?.identityDocumentVerified,
-      actingAdmin: params.admin,
+      actingAdmin: verifiedAdminActor,
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     });

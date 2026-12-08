@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "check:hygiene": "jiti scripts/check-repo-hygiene.ts",
     "test:admin": "jiti tests/admin-portal.test.ts",
     "test:documents": "jiti tests/document-storage-scanner.test.ts",
     "test:pg": "jiti tests/postgres-transaction.test.ts",

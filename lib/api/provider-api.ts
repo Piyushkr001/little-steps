@@ -86,10 +86,14 @@ export const providerAuthApi = {
 };
 
 export const providerDashboardApi = {
-  async getDashboard() {
+  async getDashboard(params?: {
+    windowStart?: string;
+    windowEnd?: string;
+  }) {
     const { data } =
       await providerAxiosClient.get<ApiSuccessResponse<ProviderDashboardData>>(
-        "/dashboard"
+        "/dashboard",
+        { params }
       );
     return data;
   },

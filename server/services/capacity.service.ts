@@ -16,6 +16,12 @@ import type {
   CareType,
   StaffingAssignmentMode,
 } from "../../lib/admin/types";
+import {
+  assertAdminOperationActor,
+  isProviderActor,
+  type OperationalCaller,
+  resolveOperationActorContext,
+} from "../security/operation-actor";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import {
@@ -908,6 +914,10 @@ export async function upsertCenterCapacityRules(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
+  assertAdminOperationActor(
+    params.admin,
+    "Only Little Steps administrators can modify approved centre age-group capacity rules."
+  );
   return db.transaction(async (tx) => {
     await acquireCenterCapacityLocks(tx, [params.centerId]);
 
@@ -1179,10 +1189,11 @@ export async function createCenterAvailabilityException(params: {
   specialCloseTime?: string | null;
   blocksOvernight?: boolean;
   overrideMetadata?: Record<string, unknown>;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(params.admin);
   if (params.endTime.getTime() <= params.startTime.getTime()) {
     throw new AdminAuthError(
       "INVALID_EXCEPTION_INTERVAL",
@@ -1202,6 +1213,13 @@ export async function createCenterAvailabilityException(params: {
 
     if (!center) {
       throw new AdminAuthError("CENTER_NOT_FOUND", "Daycare centre not found.", 404);
+    }
+    if (isProviderActor(params.admin) && center.providerId !== params.admin.providerId) {
+      throw new AdminAuthError(
+        "CROSS_PROVIDER_ACCESS_DENIED",
+        "Providers cannot create availability exceptions for another provider's centre.",
+        403
+      );
     }
 
     // Critical safeguard: exception MUST NOT increase capacity above approved limit
@@ -1298,6 +1316,7 @@ export async function createCenterAvailabilityException(params: {
         entityId: created.id,
         summary: `Created ${params.exceptionType} exception for ${center.name} (${params.startTime.toISOString()} – ${params.endTime.toISOString()}). Affected bookings flagged: ${affectedBookingIds.length}`,
         newState: {
+          ...actorCtx.auditFields,
           centerId: center.id,
           exceptionType: params.exceptionType,
           reducedCapacity: created.reducedCapacity,
@@ -1376,10 +1395,11 @@ export async function upsertCenterAvailabilityRules(params: {
     isActive?: boolean;
   }>;
   reason: string;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(params.admin);
   if (params.timezone !== undefined && !isValidIanaTimeZone(params.timezone)) {
     throw new AdminAuthError(
       "INVALID_IANA_TIMEZONE",
@@ -1399,6 +1419,13 @@ export async function upsertCenterAvailabilityRules(params: {
 
     if (!center) {
       throw new AdminAuthError("CENTER_NOT_FOUND", "Daycare centre not found.", 404);
+    }
+    if (isProviderActor(params.admin) && center.providerId !== params.admin.providerId) {
+      throw new AdminAuthError(
+        "CROSS_PROVIDER_ACCESS_DENIED",
+        "Providers cannot modify availability rules for another provider's centre.",
+        403
+      );
     }
 
     const now = new Date();
@@ -1484,6 +1511,7 @@ export async function upsertCenterAvailabilityRules(params: {
         entityId: center.id,
         summary: `Updated ${saved.length} availability rule(s) for ${center.name}. Reason: ${params.reason}`,
         newState: {
+          ...actorCtx.auditFields,
           timezone: params.timezone ?? center.timezone,
           overnightEnabled: params.overnightEnabled ?? center.overnightEnabled,
           daysUpdated: saved.map((s) => s.dayOfWeek),
@@ -1556,10 +1584,11 @@ export async function upsertCenterBookingPolicy(params: {
   staffingAssignmentMode?: StaffingAssignmentMode;
   cancellationPolicyText?: string | null;
   reason: string;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(params.admin);
   return db.transaction(async (tx) => {
     await acquireCenterCapacityLocks(tx, [params.centerId]);
 
@@ -1572,12 +1601,35 @@ export async function upsertCenterBookingPolicy(params: {
     if (!center) {
       throw new AdminAuthError("CENTER_NOT_FOUND", "Daycare centre not found.", 404);
     }
+    if (isProviderActor(params.admin) && center.providerId !== params.admin.providerId) {
+      throw new AdminAuthError(
+        "CROSS_PROVIDER_ACCESS_DENIED",
+        "Providers cannot modify booking policies for another provider's centre.",
+        403
+      );
+    }
 
     const [existing] = await tx
       .select()
       .from(centerBookingPolicies)
       .where(eq(centerBookingPolicies.centerId, center.id))
       .limit(1);
+
+    // Defense-in-depth: providers cannot self-certify overnight safety verification
+    if (
+      isProviderActor(params.admin) &&
+      params.overnightSafetyPolicyVerified === true &&
+      !existing?.overnightSafetyPolicyVerified
+    ) {
+      throw new AdminAuthError(
+        "ADMIN_PRIVILEGE_REQUIRED",
+        "Providers cannot self-certify overnight safety policy verification.",
+        403
+      );
+    }
+    const effectiveOvernightSafetyVerified = isProviderActor(params.admin)
+      ? (existing?.overnightSafetyPolicyVerified ?? false)
+      : (params.overnightSafetyPolicyVerified ?? false);
 
     const now = new Date();
     const currency = params.currency.trim().toUpperCase();
@@ -1605,8 +1657,7 @@ export async function upsertCenterBookingPolicy(params: {
           cancellationCutoffMinutes: params.cancellationCutoffMinutes ?? 120,
           modificationCutoffMinutes: params.modificationCutoffMinutes ?? 120,
           holdDurationMinutes: params.holdDurationMinutes ?? 15,
-          overnightSafetyPolicyVerified:
-            params.overnightSafetyPolicyVerified ?? false,
+          overnightSafetyPolicyVerified: effectiveOvernightSafetyVerified,
           staffingAssignmentMode:
             params.staffingAssignmentMode ??
             existing.staffingAssignmentMode ??
@@ -1641,8 +1692,7 @@ export async function upsertCenterBookingPolicy(params: {
           cancellationCutoffMinutes: params.cancellationCutoffMinutes ?? 120,
           modificationCutoffMinutes: params.modificationCutoffMinutes ?? 120,
           holdDurationMinutes: params.holdDurationMinutes ?? 15,
-          overnightSafetyPolicyVerified:
-            params.overnightSafetyPolicyVerified ?? false,
+          overnightSafetyPolicyVerified: effectiveOvernightSafetyVerified,
           staffingAssignmentMode:
             params.staffingAssignmentMode ??
             "ROSTER_RATIO_WITH_OPTIONAL_NAMED",
@@ -1669,6 +1719,7 @@ export async function upsertCenterBookingPolicy(params: {
         entityId: saved.id,
         summary: `Updated booking & pricing policy v${saved.policyVersion} (${currency}) for ${center.name}. Reason: ${params.reason}`,
         newState: {
+          ...actorCtx.auditFields,
           centerId: center.id,
           policyVersion: saved.policyVersion,
           currency,

@@ -40,6 +40,11 @@ import { ALL_ADMIN_PERMISSIONS } from "../server/security/permissions";
 import { setGuardianVerificationMailInterceptorForTests } from "../server/mail/guardian-verification.mail";
 import { setProviderOtpMailInterceptorForTests } from "../server/mail/provider-otp.mail";
 import { setRateLimitBackendForTests } from "../server/middleware/rate-limit";
+import {
+  issueProviderOtpChallenge,
+  verifyProviderOtpAndCreateSession,
+} from "../server/services/provider-auth.service";
+import { getProviderDashboard } from "../server/services/provider-portal.service";
 import { dispatchProviderApiRequest } from "../server/provider-dispatcher";
 import {
   PROVIDER_CSRF_COOKIE_NAME,
@@ -1606,8 +1611,170 @@ async function runCapacityConcurrencyPgSuite() {
     });
     assert.equal(pgAfterLogout.status, 401);
 
+    // Scenario P (Phase 4.1): Real PostgreSQL Provider OTP Issuance/Verify Concurrency & Dashboard SQL Aggregation
+    console.log("PG-P. Real PostgreSQL Provider OTP Concurrency (5x Burst, Verify Race, SMTP Fail) & Dashboard SQL Aggregates...");
+    // Clear previous active challenges for ownerUser
+    await db
+      .delete(providerOtpChallenges)
+      .where(eq(providerOtpChallenges.userId, ownerUser!.id));
+
+    let pgBurstCapturedOtp: string | null = null;
+    setProviderOtpMailInterceptorForTests(async (payload) => {
+      pgBurstCapturedOtp = payload.otpCode;
+    });
+
+    // 1. 5 simultaneous OTP issuance + resend requests -> strictly 1 succeeds, 4 fail with 429 OTP_RESEND_COOLDOWN!
+    const pgOtpBurst = await Promise.allSettled([
+      issueProviderOtpChallenge({ email: ownerUser!.email, isResend: false }),
+      issueProviderOtpChallenge({ email: ownerUser!.email, isResend: false }),
+      issueProviderOtpChallenge({ email: ownerUser!.email, isResend: true }),
+      issueProviderOtpChallenge({ email: ownerUser!.email, isResend: true }),
+      issueProviderOtpChallenge({ email: ownerUser!.email, isResend: false }),
+    ]);
+    assert.equal(
+      pgOtpBurst.filter((r) => r.status === "fulfilled").length,
+      1,
+      "Real PG FOR UPDATE lock must allow strictly 1 winner out of 5 concurrent OTP issuances"
+    );
+    assert.equal(
+      pgOtpBurst.filter((r) => r.status === "rejected").length,
+      4
+    );
+    for (const r of pgOtpBurst) {
+      if (r.status === "rejected") {
+        assert.equal(r.reason?.code, "OTP_RESEND_COOLDOWN");
+      }
+    }
+    const pgActiveOtpRows = await db
+      .select()
+      .from(providerOtpChallenges)
+      .where(eq(providerOtpChallenges.userId, ownerUser!.id));
+    const pgUnconsumed = pgActiveOtpRows.filter(
+      (r) => !r.consumedAt && !r.invalidatedAt
+    );
+    assert.equal(
+      pgUnconsumed.length,
+      1,
+      "Strictly 1 active unconsumed OTP challenge row may exist in PostgreSQL"
+    );
+    assert.ok(pgBurstCapturedOtp && /^\d{6}$/.test(pgBurstCapturedOtp));
+
+    // 2. 2 simultaneous valid verifications -> strictly 1 creates session, 1 fails
+    const pgVerifyRace = await Promise.allSettled([
+      verifyProviderOtpAndCreateSession({
+        email: ownerUser!.email,
+        otp: pgBurstCapturedOtp,
+      }),
+      verifyProviderOtpAndCreateSession({
+        email: ownerUser!.email,
+        otp: pgBurstCapturedOtp,
+      }),
+    ]);
+    assert.equal(
+      pgVerifyRace.filter((r) => r.status === "fulfilled").length,
+      1,
+      "Real PG single-use OTP verify race must have strictly 1 winner"
+    );
+    assert.equal(
+      pgVerifyRace.filter((r) => r.status === "rejected").length,
+      1
+    );
+
+    // 3. 5 simultaneous wrong OTP attempts -> atomic serialized attempt counting locks on 5th!
+    await issueProviderOtpChallenge({ email: ownerUser!.email });
+    const wrongPgOtp = pgBurstCapturedOtp === "000000" ? "111111" : "000000";
+    const pgWrongBurst = await Promise.allSettled([
+      verifyProviderOtpAndCreateSession({ email: ownerUser!.email, otp: wrongPgOtp }),
+      verifyProviderOtpAndCreateSession({ email: ownerUser!.email, otp: wrongPgOtp }),
+      verifyProviderOtpAndCreateSession({ email: ownerUser!.email, otp: wrongPgOtp }),
+      verifyProviderOtpAndCreateSession({ email: ownerUser!.email, otp: wrongPgOtp }),
+      verifyProviderOtpAndCreateSession({ email: ownerUser!.email, otp: wrongPgOtp }),
+    ]);
+    assert.equal(pgWrongBurst.every((r) => r.status === "rejected"), true);
+    assert.equal(
+      pgWrongBurst.some(
+        (r) =>
+          r.status === "rejected" &&
+          r.reason?.code === "OTP_MAX_ATTEMPTS_EXCEEDED"
+      ),
+      true,
+      "5 concurrent wrong OTP attempts must durably trigger OTP_MAX_ATTEMPTS_EXCEEDED"
+    );
+
+    // 4. SMTP delivery failure invalidates challenge cleanly in PostgreSQL and permits immediate retry
+    setProviderOtpMailInterceptorForTests(async () => {
+      throw new Error("Simulated PG SMTP outage");
+    });
+    await assert.rejects(
+      () => issueProviderOtpChallenge({ email: ownerUser!.email }),
+      /Simulated PG SMTP outage/
+    );
+    setProviderOtpMailInterceptorForTests(async (payload) => {
+      pgBurstCapturedOtp = payload.otpCode;
+    });
+    const pgRetryOk = await issueProviderOtpChallenge({ email: ownerUser!.email });
+    assert.equal(pgRetryOk.email, ownerUser!.email);
+
+    // 5. Real PostgreSQL Provider Dashboard SQL Aggregation & >10 Unread Notifications
+    const bulkUnreadNotifs = Array.from({ length: 14 }, (_, idx) => ({
+      recipientUserId: ownerUser!.id,
+      type: "BOOKING_UPDATE",
+      title: `PG-P Unread Alert ${idx + 1} (${runTag})`,
+      message: "Verifies unbounded SQL unread count vs 10-item bounded list",
+      isRead: false,
+    }));
+    await db.insert(notifications).values(bulkUnreadNotifs);
+
+    const pgDash = await getProviderDashboard(
+      {
+        userId: ownerUser!.id,
+        email: ownerUser!.email,
+        name: ownerUser!.name,
+        phone: ownerUser!.phone,
+        status: ownerUser!.status,
+        providerId: provider!.id,
+        organizationName: provider!.organizationName,
+        registrationNumber: provider!.registrationNumber,
+        verificationStatus: provider!.verificationStatus,
+        subscriptionTier: provider!.subscriptionTier,
+        subscriptionActive: provider!.subscriptionActive,
+        isPublished: provider!.isPublished,
+        sessionId: crypto.randomUUID(),
+        csrfToken: "pg-dash-csrf",
+        lastLoginAt: null,
+        sessionExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+      {
+        now: t(19, 8),
+        availabilityWindowStart: t(19, 9),
+        availabilityWindowEnd: t(19, 11),
+      }
+    );
+    assert.ok(
+      pgDash.stats.unreadNotifications >= 14,
+      `Expected >=14 unread notifications from SQL COUNT(*), got ${pgDash.stats.unreadNotifications}`
+    );
+    assert.equal(
+      pgDash.notifications.length,
+      10,
+      "Recent notifications list must stay capped at 10"
+    );
+    const pgCenterOverview = pgDash.centersOverview.find(
+      (c) => c.id === center!.id
+    );
+    assert.ok(pgCenterOverview);
+    // Day 19 09:00-11:00 was saturated by PG-O's confirmed booking (capacity=1), even though livePhysicalOccupancy=0!
+    assert.equal(pgCenterOverview.livePhysicalOccupancy, 0);
+    assert.equal(pgCenterOverview.futureAvailability.status, "FULLY_BOOKED");
+    assert.equal(pgCenterOverview.futureAvailability.bookablePlaces, 0);
+
+    // Clean up PG-P bulk notifications before exit
+    await db
+      .delete(notifications)
+      .where(eq(notifications.recipientUserId, ownerUser!.id));
+
     console.log("==================================================================");
-    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2 & 4 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
+    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2, 4 & 4.1 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
     console.log("==================================================================");
   } finally {
     setOutboxEmailInterceptorForTests(null);

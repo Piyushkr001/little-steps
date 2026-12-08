@@ -174,8 +174,14 @@ export default function ProviderDashboardPage() {
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              {stats.availableCapacity} places free · {stats.todayCheckIns} in /{" "}
-              {stats.todayCheckOuts} out today
+              {stats.physicalFreeSpaces} physical spots unoccupied ·{" "}
+              {stats.todayCheckIns} in / {stats.todayCheckOuts} out today
+            </p>
+            <p className="mt-1 text-[11px] font-medium text-[#087F78]">
+              Next window bookable: {stats.futureBookableCapacity} place(s)
+              {stats.centersWithStaffingShortage > 0
+                ? ` · ${stats.centersWithStaffingShortage} staffing-limited`
+                : ""}
             </p>
           </CardContent>
         </Card>
@@ -287,7 +293,12 @@ export default function ProviderDashboardPage() {
                       {c.utilizationPercent}%)
                     </p>
                     <p className="text-xs text-slate-500">
-                      {c.availableCapacity} places available
+                      {c.physicalFreeSpaces} unoccupied · Next window:{" "}
+                      <span className="font-semibold text-slate-700 dark:text-foreground">
+                        {c.futureAvailability.status === "AVAILABLE"
+                          ? `${c.futureAvailability.bookablePlaces} bookable`
+                          : c.futureAvailability.status.replace(/_/g, " ")}
+                      </span>
                     </p>
                   </div>
                 </div>

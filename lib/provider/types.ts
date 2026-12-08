@@ -165,6 +165,23 @@ export interface ProviderNotificationRecord {
   createdAt: string;
 }
 
+export interface ProviderCenterFutureAvailability {
+  windowStart: string;
+  windowEnd: string;
+  effectiveCenterCapacity: number;
+  reservedOrHeldPlaces: number;
+  remainingReservedCapacity: number;
+  bookablePlaces: number;
+  staffingShortage: boolean;
+  status:
+    | "AVAILABLE"
+    | "FULLY_BOOKED"
+    | "STAFFING_LIMITED"
+    | "CLOSED"
+    | "SETUP_INCOMPLETE";
+  reasons: string[];
+}
+
 export interface ProviderDashboardData {
   provider: {
     id: string;
@@ -184,7 +201,16 @@ export interface ProviderDashboardData {
     todayCheckOuts: number;
     currentOccupancy: number;
     approvedCapacity: number;
+    physicalFreeSpaces: number;
+    futureBookableCapacity: number;
+    /** Authoritative bookable capacity for `availabilityWindow` (never naive physical subtraction). */
     availableCapacity: number;
+    availabilityWindow: {
+      startTime: string;
+      endTime: string;
+    };
+    centersWithStaffingShortage: number;
+    fullyBookedCenters: number;
     pendingBookingConfirmations: number;
     staffingFlaggedBookings: number;
     unreadNotifications: number;
@@ -193,12 +219,16 @@ export interface ProviderDashboardData {
     id: string;
     name: string;
     city: string;
+    timezone: string | null;
     listingStatus: CenterListingStatus;
     verificationStatus: VerificationStatus;
     approvedCapacity: number;
     livePhysicalOccupancy: number;
+    physicalFreeSpaces: number;
+    /** Authoritative bookable places for `futureAvailability` interval. */
     availableCapacity: number;
     utilizationPercent: number;
+    futureAvailability: ProviderCenterFutureAvailability;
   }>;
   pendingActions: Array<{
     type:

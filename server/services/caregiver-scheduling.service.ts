@@ -11,10 +11,12 @@ import {
   centerBookingPolicies,
   centers,
 } from "../../config/schema";
-import type {
-  AuthenticatedAdmin,
-  CaregiverShiftStatus,
-} from "../../lib/admin/types";
+import type { CaregiverShiftStatus } from "../../lib/admin/types";
+import {
+  isProviderActor,
+  type OperationalCaller,
+  resolveOperationActorContext,
+} from "../security/operation-actor";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import {
@@ -618,10 +620,11 @@ export async function createCaregiverShift(params: {
   maxConcurrentChildren: number;
   breaks?: CaregiverShiftBreak[];
   notes?: string;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(params.admin);
   if (params.shiftEnd.getTime() <= params.shiftStart.getTime()) {
     throw new AdminAuthError(
       "INVALID_SHIFT_INTERVAL",
@@ -644,6 +647,20 @@ export async function createCaregiverShift(params: {
   }
 
   const targetCenterId = params.centerId ?? cg.centerId;
+  if (isProviderActor(params.admin)) {
+    const [targetCenter] = await db
+      .select({ id: centers.id, providerId: centers.providerId })
+      .from(centers)
+      .where(eq(centers.id, targetCenterId))
+      .limit(1);
+    if (!targetCenter || targetCenter.providerId !== params.admin.providerId) {
+      throw new AdminAuthError(
+        "CROSS_PROVIDER_ACCESS_DENIED",
+        "Providers cannot schedule caregiver shifts for another provider's centre.",
+        403
+      );
+    }
+  }
   const elig = evaluateCaregiverEligibility(cg, targetCenterId, params.shiftEnd);
   if (!elig.eligible) {
     throw new AdminAuthError(
@@ -704,6 +721,7 @@ export async function createCaregiverShift(params: {
         entityId: created.id,
         summary: `Scheduled shift for verified caregiver ${cg.fullName} (${params.shiftStart.toISOString()} – ${params.shiftEnd.toISOString()})`,
         newState: {
+          ...actorCtx.auditFields,
           caregiverId: cg.id,
           centerId: targetCenterId,
           supportedAgeGroups: params.supportedAgeGroups,
@@ -896,10 +914,11 @@ export async function updateCaregiverShift(params: {
   breaks?: CaregiverShiftBreak[];
   notes?: string;
   reason?: string;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(params.admin);
   const txResult = await db.transaction(async (tx) => {
     const [existing] = await tx
       .select()
@@ -909,6 +928,20 @@ export async function updateCaregiverShift(params: {
 
     if (!existing) {
       throw new AdminAuthError("SHIFT_NOT_FOUND", "Caregiver shift not found.", 404);
+    }
+    if (isProviderActor(params.admin)) {
+      const [shiftCenter] = await tx
+        .select({ id: centers.id, providerId: centers.providerId })
+        .from(centers)
+        .where(eq(centers.id, existing.centerId))
+        .limit(1);
+      if (!shiftCenter || shiftCenter.providerId !== params.admin.providerId) {
+        throw new AdminAuthError(
+          "CROSS_PROVIDER_ACCESS_DENIED",
+          "Providers cannot modify caregiver shifts belonging to another provider.",
+          403
+        );
+      }
     }
 
     await acquireCenterCapacityLocks(tx, [existing.centerId]);
@@ -997,6 +1030,7 @@ export async function updateCaregiverShift(params: {
           shiftEnd: existing.shiftEnd.toISOString(),
         },
         newState: {
+          ...actorCtx.auditFields,
           status: nextStatus,
           shiftStart: nextStart.toISOString(),
           shiftEnd: nextEnd.toISOString(),
@@ -1031,7 +1065,7 @@ export async function updateCaregiverShift(params: {
 export async function cancelCaregiverShift(params: {
   shiftId: string;
   reason?: string;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
@@ -1448,10 +1482,11 @@ export async function assignCaregiverToBooking(params: {
   caregiverId: string;
   shiftId?: string;
   reason?: string;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(params.admin);
   const txResult = await db.transaction(async (tx) => {
     const [preBooking] = await tx
       .select()
@@ -1461,6 +1496,13 @@ export async function assignCaregiverToBooking(params: {
 
     if (!preBooking) {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
+    }
+    if (isProviderActor(params.admin) && preBooking.providerId !== params.admin.providerId) {
+      throw new AdminAuthError(
+        "CROSS_PROVIDER_ACCESS_DENIED",
+        "Providers cannot assign caregivers to another provider's booking.",
+        403
+      );
     }
 
     await acquireCenterCapacityLocks(tx, [preBooking.centerId]);
@@ -1545,6 +1587,7 @@ export async function assignCaregiverToBooking(params: {
         entityId: booking.id,
         summary: `Assigned verified caregiver ${cg.fullName} to booking ${booking.bookingReference} (staffingFlagged=${recovery.primaryStaffingFlagged}).`,
         newState: {
+          ...actorCtx.auditFields,
           assignmentId: created.id,
           caregiverId: cg.id,
           shiftId: coveringShift.id,

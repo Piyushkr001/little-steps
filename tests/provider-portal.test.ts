@@ -25,6 +25,10 @@ import {
   userRoles,
   users,
 } from "../config/schema";
+import {
+  evaluateTrackedFilesForHygiene,
+  verifyGitignoreProtectsPrivateStorage,
+} from "../scripts/check-repo-hygiene";
 import { dispatchAdminApiRequest } from "../server/dispatcher";
 import {
   buildFooterLinks,
@@ -49,7 +53,26 @@ import {
   PROVIDER_SESSION_COOKIE_NAME,
 } from "../server/security/crypto";
 import { ALL_ADMIN_PERMISSIONS } from "../server/security/permissions";
-import { createBooking } from "../server/services/booking.service";
+import {
+  cancelBooking,
+  confirmBooking,
+  createBooking,
+  expireOrNoShowBooking,
+} from "../server/services/booking.service";
+import { checkOutChild, recordAttendanceCorrection } from "../server/services/attendance.service";
+import {
+  upsertCenterBookingPolicy,
+  upsertCenterCapacityRules,
+} from "../server/services/capacity.service";
+import {
+  getProviderDashboard,
+  toScopedProviderActor,
+} from "../server/services/provider-portal.service";
+import {
+  issueProviderOtpChallenge,
+  verifyProviderOtpAndCreateSession,
+} from "../server/services/provider-auth.service";
+import { isProviderActor } from "../server/security/operation-actor";
 import {
   createPhase3MemoryDb,
   makeTestAdmin,
@@ -1883,6 +1906,880 @@ async function runProviderPortalSuite() {
     console.log("  ✓ PA3 Scoped ops, capacity enforcement, attendance, & emergency override block verified");
     console.log("  ✓ PA4 Conditional Navbar/Footer portal links & chrome isolation verified");
     console.log("  ✓ PA5 Public registration (abcd@gmail.com) & Admin provisioning + instant OTP login verified");
+
+    // =========================================================================
+    // PA6: Private-Storage Exclusion & Repo Hygiene Gate (Priority 1)
+    // =========================================================================
+    console.log("PA6. Private-Storage .gitignore & CI Hygiene Guard...");
+    assert.equal(
+      verifyGitignoreProtectsPrivateStorage(),
+      true,
+      ".gitignore must explicitly exclude .private-storage/"
+    );
+    const badHygiene = evaluateTrackedFilesForHygiene([
+      "app/page.tsx",
+      ".env.example",
+      ".private-storage/verification-documents/sample.pdf",
+      ".env",
+      ".env.local",
+      "certs/private.pem",
+      "public/verification-documents/leak.pdf",
+    ]);
+    assert.equal(badHygiene.ok, false);
+    assert.equal(badHygiene.violations.length, 5);
+    const cleanHygiene = evaluateTrackedFilesForHygiene([
+      "app/page.tsx",
+      ".env.example",
+      "server/services/document-storage.service.ts",
+    ]);
+    assert.equal(cleanHygiene.ok, true);
+
+    // =========================================================================
+    // PA7: True OperationActor Role & Anti-Impersonation Guards (Priority 2)
+    // =========================================================================
+    console.log("PA7. OperationActor True Role Enforcement & Admin-Only Guards...");
+    const authProviderObj = (
+      await callProvider({
+        method: "GET",
+        path: "/auth/session",
+        cookies: providerCookies(
+          normalGmailSession.sessionCookie,
+          normalGmailSession.csrfCookie
+        ),
+      })
+    ).body.data as {
+      provider: {
+        userId: string;
+        providerId: string;
+        email: string;
+        name: string;
+        phone: string | null;
+        status: "ACTIVE";
+        organizationName: string;
+        registrationNumber: string;
+        verificationStatus: "APPROVED";
+        subscriptionTier: string;
+        subscriptionActive: boolean;
+        isPublished: boolean;
+        sessionId: string;
+        lastLoginAt: string | null;
+        sessionExpiresAt: string;
+      };
+    };
+
+    const providerActor = toScopedProviderActor({
+      ...authProviderObj.provider,
+      csrfToken: normalGmailSession.csrfCookie,
+    });
+    assert.equal(providerActor.actorType, "PROVIDER");
+    assert.equal(providerActor.role, "PROVIDER");
+    assert.notEqual(providerActor.role as string, "ADMIN");
+    assert.equal(providerActor.permissions.length, 0);
+    assert.equal(isProviderActor(providerActor), true);
+
+    // ProviderOperationActor MUST be blocked directly inside core shared services
+    await assert.rejects(
+      () =>
+        recordAttendanceCorrection({
+          bookingId: bk1Id,
+          correctedEventType: "CHECK_IN",
+          correctedTimestamp: new Date(),
+          reason: "Unauthorized provider attendance correction attempt",
+          admin: providerActor as unknown as Parameters<typeof recordAttendanceCorrection>[0]["admin"],
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number; code?: string }).statusCode === 403 &&
+        (err as { code?: string }).code === "ADMIN_PRIVILEGE_REQUIRED"
+    );
+
+    await assert.rejects(
+      () =>
+        expireOrNoShowBooking({
+          bookingId: bk1Id,
+          toStatus: "NO_SHOW",
+          reason: "Unauthorized provider expire attempt",
+          admin: providerActor as unknown as Parameters<typeof expireOrNoShowBooking>[0]["admin"],
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number; code?: string }).statusCode === 403 &&
+        (err as { code?: string }).code === "ADMIN_PRIVILEGE_REQUIRED"
+    );
+
+    await assert.rejects(
+      () =>
+        upsertCenterCapacityRules({
+          centerId: centerAId,
+          rules: [{ ageGroup: "Toddlers", maxChildren: 50, caregiverRatio: "1:4" }],
+          reason: "Unauthorized provider capacity limit self-increase",
+          admin: providerActor as unknown as Parameters<typeof upsertCenterCapacityRules>[0]["admin"],
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number; code?: string }).statusCode === 403 &&
+        (err as { code?: string }).code === "ADMIN_PRIVILEGE_REQUIRED"
+    );
+
+    await assert.rejects(
+      () =>
+        cancelBooking({
+          bookingId: bookingB.booking.id,
+          reason: "Provider attempting cutoff bypass",
+          bypassCutoff: true,
+          admin: providerActor,
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number; code?: string }).statusCode === 403 &&
+        (err as { code?: string }).code === "ADMIN_PRIVILEGE_REQUIRED"
+    );
+
+    // Provider actor calling confirmBooking on another provider's booking WITHOUT actingProviderId -> still blocked 403!
+    await assert.rejects(
+      () =>
+        confirmBooking({
+          bookingId: bookingB.booking.id,
+          admin: providerActor,
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number; code?: string }).statusCode === 403 &&
+        (err as { code?: string }).code === "CROSS_PROVIDER_ACCESS_DENIED"
+    );
+
+    // Provider actor calling checkOutChild directly with ADMIN_VERIFIED_OVERRIDE -> blocked 403 inside attendance/pickup service!
+    await assert.rejects(
+      () =>
+        checkOutChild({
+          bookingId: bk1Id,
+          authorizedGuardianName: "Sneaky Override",
+          authorizedGuardianRelationship: "Other",
+          pickupVerificationMethod: "ADMIN_VERIFIED_OVERRIDE",
+          pickupVerified: true,
+          emergencyOverride: { reason: "Direct shared-service bypass attempt" },
+          admin: providerActor,
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number; code?: string }).statusCode === 403 &&
+        (err as { code?: string }).code === "PROVIDER_EMERGENCY_OVERRIDE_FORBIDDEN"
+    );
+
+    // Provider actor attempting to self-certify overnightSafetyPolicyVerified = true -> blocked 403!
+    const provAActor = toScopedProviderActor({
+      userId: providerAUserId,
+      email: "alice@sunrisedaycare.test",
+      name: "Alice Sunrise",
+      phone: null,
+      status: "ACTIVE",
+      providerId: providerAId,
+      organizationName: "Sunrise Childcare Group",
+      registrationNumber: "REG-SUN-001",
+      verificationStatus: "APPROVED",
+      subscriptionTier: "GROWTH",
+      subscriptionActive: true,
+      isPublished: true,
+      sessionId: crypto.randomUUID(),
+      csrfToken: "csrf-a",
+      lastLoginAt: null,
+      sessionExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    await assert.rejects(
+      () =>
+        upsertCenterBookingPolicy({
+          centerId: centerAId,
+          currency: "USD",
+          hourlyRate: "25.00",
+          overnightSafetyPolicyVerified: true,
+          reason: "Attempted overnight self-certification",
+          admin: provAActor,
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number; code?: string }).statusCode === 403 &&
+        (err as { code?: string }).code === "ADMIN_PRIVILEGE_REQUIRED"
+    );
+
+    // Verify provider actions recorded explicit actorType = PROVIDER in audit logs
+    const providerConfirmAudit = mem.tables
+      .get(adminAuditLogs)!
+      .find(
+        (a) =>
+          a.action === "BOOKING_CONFIRMED" &&
+          a.entityId === bk1Id
+      );
+    assert.ok(providerConfirmAudit);
+    assert.equal(
+      (providerConfirmAudit.newState as { actorType?: string; actorRole?: string; providerId?: string })
+        ?.actorType,
+      "PROVIDER"
+    );
+    assert.equal(
+      (providerConfirmAudit.newState as { actorRole?: string })?.actorRole,
+      "PROVIDER"
+    );
+    assert.equal(
+      (providerConfirmAudit.newState as { providerId?: string })?.providerId,
+      providerAId
+    );
+
+    // =========================================================================
+    // PA8: Provider OTP Issuance & Verification Concurrency + SMTP Rollback (Priority 3)
+    // =========================================================================
+    console.log("PA8. Provider OTP Concurrency Serialization & SMTP Failure Invalidation...");
+    resetAllRateLimitsForTests();
+    for (const c of mem.tables.get(providerOtpChallenges)!) {
+      if (c.userId === providerAUserId) c.invalidatedAt = new Date();
+    }
+
+    // 5 simultaneous OTP issuance requests (including mixed request/resend) -> strictly 1 winner, 4 cooldown 429s!
+    const concurrentIssues = await Promise.allSettled([
+      issueProviderOtpChallenge({ email: "alice@sunrisedaycare.test", isResend: false }),
+      issueProviderOtpChallenge({ email: "alice@sunrisedaycare.test", isResend: false }),
+      issueProviderOtpChallenge({ email: "alice@sunrisedaycare.test", isResend: true }),
+      issueProviderOtpChallenge({ email: "alice@sunrisedaycare.test", isResend: true }),
+      issueProviderOtpChallenge({ email: "alice@sunrisedaycare.test", isResend: false }),
+    ]);
+    const issueWins = concurrentIssues.filter((r) => r.status === "fulfilled");
+    const issueRejects = concurrentIssues.filter((r) => r.status === "rejected");
+    assert.equal(issueWins.length, 1, "Strictly 1 of 5 simultaneous OTP requests must succeed");
+    assert.equal(issueRejects.length, 4, "Other 4 concurrent OTP requests must be rejected");
+    for (const rej of issueRejects) {
+      assert.equal(
+        (rej as PromiseRejectedResult).reason?.code,
+        "OTP_RESEND_COOLDOWN"
+      );
+    }
+    const activeChallengesAfterBurst = mem.tables
+      .get(providerOtpChallenges)!
+      .filter((c) => c.userId === providerAUserId && !c.consumedAt && !c.invalidatedAt);
+    assert.equal(
+      activeChallengesAfterBurst.length,
+      1,
+      "Strictly 1 active OTP challenge may exist after concurrent burst"
+    );
+
+    // 2 simultaneous valid verifications -> strictly 1 creates session, 1 fails
+    const burstOtp = capturedOtps.get("alice@sunrisedaycare.test")!;
+    const concurrentVerifies = await Promise.allSettled([
+      verifyProviderOtpAndCreateSession({ email: "alice@sunrisedaycare.test", otp: burstOtp }),
+      verifyProviderOtpAndCreateSession({ email: "alice@sunrisedaycare.test", otp: burstOtp }),
+    ]);
+    assert.equal(
+      concurrentVerifies.filter((r) => r.status === "fulfilled").length,
+      1,
+      "Strictly 1 concurrent OTP verification must win"
+    );
+    assert.equal(
+      concurrentVerifies.filter((r) => r.status === "rejected").length,
+      1
+    );
+
+    // SMTP failure invalidates the newly created challenge and allows immediate retry once SMTP recovers
+    setProviderOtpMailInterceptorForTests(async () => {
+      throw new Error("Simulated SMTP connection refused");
+    });
+    await assert.rejects(
+      () => issueProviderOtpChallenge({ email: "alice@sunrisedaycare.test" }),
+      /Simulated SMTP/
+    );
+    const activeAfterSmtpFail = mem.tables
+      .get(providerOtpChallenges)!
+      .filter((c) => c.userId === providerAUserId && !c.consumedAt && !c.invalidatedAt);
+    assert.equal(
+      activeAfterSmtpFail.length,
+      0,
+      "SMTP delivery failure must immediately invalidate the created challenge"
+    );
+    // Restore interceptor & verify immediate retry succeeds without cooldown deadlock
+    setProviderOtpMailInterceptorForTests(async (payload) => {
+      capturedOtps.set(payload.toEmail.toLowerCase(), payload.otpCode);
+    });
+    const retryAfterSmtp = await issueProviderOtpChallenge({
+      email: "alice@sunrisedaycare.test",
+    });
+    assert.equal(retryAfterSmtp.email, "alice@sunrisedaycare.test");
+
+    // =========================================================================
+    // PA9: Dashboard SQL Aggregates, >10 Unread, Occupancy vs Future Availability & Timezone Daily Counts (Priority 4)
+    // =========================================================================
+    console.log("PA9. Dashboard SQL Aggregates, >10 Unread, Future Availability & Timezone Daily Counts...");
+
+    // 9a. Provider with 0 centres & 0 bookings
+    const zeroCenterDash = await getProviderDashboard({
+      ...authProviderObj.provider,
+      csrfToken: normalGmailSession.csrfCookie,
+    });
+    assert.equal(zeroCenterDash.stats.totalCenters, 0);
+    assert.equal(zeroCenterDash.stats.upcomingBookings, 0);
+    assert.equal(zeroCenterDash.stats.futureBookableCapacity, 0);
+    assert.equal(zeroCenterDash.stats.unreadNotifications, 0);
+
+    // 9b. Add 15 unread notifications for Provider A -> total unread MUST be 15 while list is capped at 10!
+    for (let i = 0; i < 15; i++) {
+      await mem.db.insert(notifications).values({
+        recipientUserId: providerAUserId,
+        type: "BOOKING_UPDATE",
+        title: `Bulk Unread #${i + 1}`,
+        message: `Unread notification body ${i + 1}`,
+        isRead: false,
+      });
+    }
+
+    // 9c. Add second centre (Centre A2 in Asia/Kolkata with NO caregiver shifts -> staffing shortage!)
+    const centerA2Id = crypto.randomUUID();
+    await mem.db.insert(centers).values({
+      id: centerA2Id,
+      providerId: providerAId,
+      name: "Sunrise Kolkata Branch",
+      slug: "sunrise-kolkata-branch",
+      address: "10 Park St",
+      city: "Kolkata",
+      state: "WB",
+      postalCode: "700016",
+      phone: "+91-33-5555-0001",
+      email: "kolkata@sunrisedaycare.test",
+      timezone: "Asia/Kolkata",
+      is24x7: true,
+      overnightEnabled: false,
+      currency: "INR",
+      hourlyRate: "400.00",
+      dailyRate: "2400.00",
+      approvedCapacity: 5,
+      currentOccupancy: 0,
+      verificationStatus: "APPROVED",
+      listingStatus: "ACTIVE",
+      ageGroupsSupported: ["Toddlers"],
+    });
+    for (let d = 0; d < 7; d++) {
+      await mem.db.insert(centerAvailabilityRules).values({
+        centerId: centerA2Id,
+        dayOfWeek: d,
+        openTime: "00:00",
+        closeTime: "23:59",
+        isClosed: false,
+        supportsOvernight: false,
+        supportedCareTypes: ["HOURLY", "FULL_DAY"],
+        minDurationMinutes: 60,
+        maxDurationMinutes: 720,
+        isActive: true,
+      });
+    }
+    await mem.db.insert(capacityRules).values({
+      centerId: centerA2Id,
+      ageGroup: "Toddlers",
+      minAgeMonths: 12,
+      maxAgeMonths: 36,
+      maxChildren: 5,
+      caregiverRatio: "1:4",
+      staffCount: 1,
+      childrenPerStaff: 4,
+      isActive: true,
+    });
+    await mem.db.insert(centerBookingPolicies).values({
+      centerId: centerA2Id,
+      currency: "INR",
+      hourlyRate: "400.00",
+      minimumCharge: "400.00",
+    });
+
+    // 9d. Seed 120 historical completed bookings + 1 CONFIRMED booking saturating Centre A1 in future window!
+    const bulkHistoryRows = Array.from({ length: 120 }, (_, i) => ({
+      bookingReference: `LS-HIST-${i}`,
+      parentId: parentUserId,
+      childId: childAId,
+      providerId: providerAId,
+      centerId: centerAId,
+      careType: "HOURLY" as const,
+      ageGroup: "Toddlers",
+      status: "COMPLETED" as const,
+      paymentStatus: "PAID" as const,
+      startTime: new Date(Date.now() - (i + 5) * 24 * 3600_000),
+      endTime: new Date(Date.now() - (i + 5) * 24 * 3600_000 + 2 * 3600_000),
+      totalAmount: "50.00",
+      currency: "USD",
+    }));
+    await mem.db.insert(bookings).values(bulkHistoryRows);
+
+    // Saturate Centre A1 (maxChildren = 1 Toddler) for bookingStart..bookingEnd
+    const satFutureBk = await createBooking({
+      parentId: parentUserId,
+      childId: childAId,
+      centerId: centerAId,
+      careType: "HOURLY",
+      startTime: bookingStart,
+      endTime: bookingEnd,
+      admin: opsAdmin,
+    });
+    await confirmBooking({
+      bookingId: satFutureBk.booking.id,
+      caregiverIds: [caregiverAId],
+      admin: opsAdmin,
+    });
+
+    // Timezone-sensitive check-in test on Centre A2 (Asia/Kolkata = UTC+05:30):
+    // At refNow = 2027-06-15T20:00:00Z, Kolkata local time is 2027-06-16 01:30 IST!
+    // - Event at 2027-06-15T19:00:00Z (2027-06-16 00:30 IST) -> TODAY in IST (counted!)
+    // - Event at 2027-06-15T18:00:00Z (2027-06-15 23:30 IST) -> YESTERDAY in IST (excluded!)
+    const tzRefNow = new Date("2027-06-15T20:00:00Z");
+    await mem.db.insert(attendanceEvents).values([
+      {
+        bookingId: satFutureBk.booking.id,
+        childId: childAId,
+        centerId: centerA2Id,
+        eventType: "CHECK_IN",
+        eventTimestamp: new Date("2027-06-15T19:00:00Z"),
+        performedBy: providerAUserId,
+        performedByRole: "PROVIDER",
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+      },
+      {
+        bookingId: satFutureBk.booking.id,
+        childId: childAId,
+        centerId: centerA2Id,
+        eventType: "CHECK_IN",
+        eventTimestamp: new Date("2027-06-15T18:00:00Z"),
+        performedBy: providerAUserId,
+        performedByRole: "PROVIDER",
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+      },
+    ]);
+
+    const provADashSession = {
+      userId: providerAUserId,
+      email: "alice@sunrisedaycare.test",
+      name: "Alice Sunrise",
+      phone: null,
+      status: "ACTIVE" as const,
+      providerId: providerAId,
+      organizationName: "Sunrise Childcare Group",
+      registrationNumber: "REG-SUN-001",
+      verificationStatus: "APPROVED" as const,
+      subscriptionTier: "GROWTH",
+      subscriptionActive: true,
+      isPublished: true,
+      sessionId: crypto.randomUUID(),
+      csrfToken: "csrf-a",
+      lastLoginAt: null,
+      sessionExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    };
+
+    const richDash = await getProviderDashboard(provADashSession, {
+      now: tzRefNow,
+      availabilityWindowStart: bookingStart,
+      availabilityWindowEnd: bookingEnd,
+    });
+
+    assert.equal(
+      richDash.stats.unreadNotifications,
+      15,
+      "Total unread notification count must count all 15 unread records (not cap at 10)"
+    );
+    assert.equal(
+      richDash.notifications.length,
+      10,
+      "Recent notifications list must stay bounded at 10"
+    );
+    assert.equal(
+      richDash.recentBookings.length,
+      8,
+      "Recent bookings list must stay bounded at 8 despite 120+ historical bookings"
+    );
+    assert.equal(
+      richDash.stats.todayCheckIns,
+      1,
+      "Timezone-sensitive daily count must count only the 00:30 IST event (excluding 23:30 IST previous local day)"
+    );
+
+    const a1Overview = richDash.centersOverview.find((c) => c.id === centerAId)!;
+    const a2Overview = richDash.centersOverview.find((c) => c.id === centerA2Id)!;
+
+    // Centre A1 has 0 physically checked in (10 physicalFreeSpaces), yet is FULLY_BOOKED for Toddler slot in future window!
+    assert.equal(a1Overview.livePhysicalOccupancy, 0);
+    assert.equal(a1Overview.physicalFreeSpaces, 10);
+    assert.equal(a1Overview.futureAvailability.status, "FULLY_BOOKED");
+    assert.equal(a1Overview.futureAvailability.bookablePlaces, 0);
+    assert.equal(a1Overview.availableCapacity, 0);
+
+    // Centre A2 has 0 physically checked in & 0 bookings, yet has NO caregiver shifts -> STAFFING_LIMITED (0 bookable)!
+    assert.equal(a2Overview.livePhysicalOccupancy, 0);
+    assert.equal(a2Overview.physicalFreeSpaces, 5);
+    assert.equal(a2Overview.futureAvailability.staffingShortage, true);
+    assert.equal(a2Overview.futureAvailability.status, "STAFFING_LIMITED");
+    assert.equal(a2Overview.futureAvailability.bookablePlaces, 0);
+    assert.equal(richDash.stats.centersWithStaffingShortage, 1);
+    assert.equal(richDash.stats.fullyBookedCenters, 1);
+    assert.equal(richDash.stats.futureBookableCapacity, 0);
+    assert.equal(richDash.stats.physicalFreeSpaces, 15);
+
+    // =========================================================================
+    // PA10: Check-In/Out Identifier Validation & Full Provider API Runtime Validation (Priorities 5 & 6)
+    // =========================================================================
+    console.log("PA10. Check-In/Out Identifier Consistency & Strict Provider API Query Validation...");
+    // Re-login Provider A cleanly for API calls
+    resetAllRateLimitsForTests();
+    for (const c of mem.tables.get(providerOtpChallenges)!) {
+      if (c.userId === providerAUserId) c.invalidatedAt = new Date();
+    }
+    const provAFresh = await loginApprovedProvider(
+      "alice@sunrisedaycare.test",
+      capturedOtps,
+      "10.10.0.60"
+    );
+
+    const attendanceCountBefore = mem.tables.get(attendanceEvents)!.length;
+
+    // Check-in with mismatched centerId owned by SAME provider (Centre A2 instead of A1) -> 400 BOOKING_CENTER_MISMATCH
+    const wrongOwnCenterCheckIn = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-in`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerA2Id,
+        childId: childAId,
+        actualTimestamp: bookingStart.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+      },
+    });
+    assert.equal(wrongOwnCenterCheckIn.status, 400);
+    assert.equal(errCode(wrongOwnCenterCheckIn), "BOOKING_CENTER_MISMATCH");
+
+    // Check-in with mismatched centerId belonging to OTHER provider (Centre B) -> 403 PROVIDER_RESOURCE_FORBIDDEN
+    const wrongOtherCenterCheckIn = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-in`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerBId,
+        childId: childAId,
+        actualTimestamp: bookingStart.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+      },
+    });
+    assert.equal(wrongOtherCenterCheckIn.status, 403);
+    assert.equal(errCode(wrongOtherCenterCheckIn), "PROVIDER_RESOURCE_FORBIDDEN");
+
+    // Check-in with mismatched childId -> 400 BOOKING_CHILD_MISMATCH
+    const wrongChildCheckIn = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-in`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerAId,
+        childId: childBId,
+        actualTimestamp: bookingStart.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+      },
+    });
+    assert.equal(wrongChildCheckIn.status, 400);
+    assert.equal(errCode(wrongChildCheckIn), "BOOKING_CHILD_MISMATCH");
+
+    // Zero attendance rows written for any rejected check-in!
+    assert.equal(
+      mem.tables.get(attendanceEvents)!.length,
+      attendanceCountBefore,
+      "Rejected check-ins must NEVER write attendance records"
+    );
+
+    // Valid check-in with matching centerId + childId + Idempotency-Key succeeds & replays cleanly
+    const ciKey = `ci-match-${crypto.randomUUID()}`;
+    const validCi = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-in`,
+      headers: providerHeaders(provAFresh.csrfCookie, { "idempotency-key": ciKey }),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerAId,
+        childId: childAId,
+        actualTimestamp: bookingStart.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+      },
+    });
+    assert.equal(validCi.status, 200);
+    const replayCi = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-in`,
+      headers: providerHeaders(provAFresh.csrfCookie, { "idempotency-key": ciKey }),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerAId,
+        childId: childAId,
+        actualTimestamp: bookingStart.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+      },
+    });
+    assert.equal(replayCi.status, 200);
+
+    // Check-out mismatch checks (same-provider wrong centre -> 400, wrong child -> 400, expired pickup -> 403)
+    const wrongCenterCo = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-out`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerA2Id,
+        childId: childAId,
+        actualTimestamp: bookingEnd.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+        pickupVerificationMethod: "GOVERNMENT_ID",
+        pickupVerified: true,
+      },
+    });
+    assert.equal(wrongCenterCo.status, 400);
+    assert.equal(errCode(wrongCenterCo), "BOOKING_CENTER_MISMATCH");
+
+    const wrongChildCo = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-out`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerAId,
+        childId: childBId,
+        actualTimestamp: bookingEnd.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+        pickupVerificationMethod: "GOVERNMENT_ID",
+        pickupVerified: true,
+      },
+    });
+    assert.equal(wrongChildCo.status, 400);
+    assert.equal(errCode(wrongChildCo), "BOOKING_CHILD_MISMATCH");
+
+    // Expired pickup authorization blocked with 403
+    const expiredPickupId = crypto.randomUUID();
+    await mem.db.insert(authorizedPickups).values({
+      id: expiredPickupId,
+      childId: childAId,
+      parentId: parentUserId,
+      centerId: centerAId,
+      pickupPersonName: "Expired Delegate",
+      relationship: "Aunt",
+      verificationMethod: "GOVERNMENT_ID",
+      authorizationStatus: "ACTIVE",
+      guardianConfirmedAt: new Date(Date.now() - 10 * 3600_000),
+      effectiveFrom: new Date(Date.now() - 10 * 3600_000),
+      expiresAt: new Date(Date.now() - 3600_000),
+      createdBy: parentUserId,
+    });
+    const expiredCo = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-out`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerAId,
+        childId: childAId,
+        actualTimestamp: bookingEnd.toISOString(),
+        authorizedGuardianName: "Expired Delegate",
+        authorizedGuardianRelationship: "Aunt",
+        pickupVerificationMethod: "GOVERNMENT_ID",
+        pickupVerified: true,
+        authorizedPickupId: expiredPickupId,
+      },
+    });
+    assert.equal(expiredCo.status, 403);
+
+    // Valid checkout completes, then second checkout without same key returns 409 ALREADY_CHECKED_OUT
+    const validCo = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-out`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerAId,
+        childId: childAId,
+        actualTimestamp: bookingEnd.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+        pickupVerificationMethod: "GOVERNMENT_ID",
+        pickupVerified: true,
+      },
+    });
+    assert.equal(validCo.status, 200);
+
+    const duplicateCo = await callProvider({
+      method: "POST",
+      path: `/bookings/${satFutureBk.booking.id}/check-out`,
+      headers: providerHeaders(provAFresh.csrfCookie),
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      body: {
+        centerId: centerAId,
+        childId: childAId,
+        actualTimestamp: bookingEnd.toISOString(),
+        authorizedGuardianName: "Maya Parent",
+        authorizedGuardianRelationship: "Mother",
+        pickupVerificationMethod: "GOVERNMENT_ID",
+        pickupVerified: true,
+      },
+    });
+    assert.equal(duplicateCo.status, 409);
+
+    // Runtime API query/payload validation matrix (Priority 6 — all must return HTTP 400!)
+    const invalidApiCases: Array<{
+      label: string;
+      method: "GET" | "POST" | "PATCH";
+      path: string;
+      query?: Record<string, string | undefined>;
+      body?: unknown;
+    }> = [
+      {
+        label: "availability-preview unsupported careType",
+        method: "GET",
+        path: `/centers/${centerAId}/availability-preview`,
+        query: {
+          startTime: bookingStart.toISOString(),
+          endTime: bookingEnd.toISOString(),
+          careType: "WEEKLY",
+          ageGroup: "Toddlers",
+        },
+      },
+      {
+        label: "availability-preview endTime <= startTime",
+        method: "GET",
+        path: `/centers/${centerAId}/availability-preview`,
+        query: {
+          startTime: bookingEnd.toISOString(),
+          endTime: bookingStart.toISOString(),
+          careType: "HOURLY",
+          ageGroup: "Toddlers",
+        },
+      },
+      {
+        label: "availability-preview childrenCount = 0",
+        method: "GET",
+        path: `/centers/${centerAId}/availability-preview`,
+        query: {
+          startTime: bookingStart.toISOString(),
+          endTime: bookingEnd.toISOString(),
+          careType: "HOURLY",
+          ageGroup: "Toddlers",
+          childrenCount: "0",
+        },
+      },
+      {
+        label: "availability-preview fractional childrenCount = 1.5",
+        method: "GET",
+        path: `/centers/${centerAId}/availability-preview`,
+        query: {
+          startTime: bookingStart.toISOString(),
+          endTime: bookingEnd.toISOString(),
+          careType: "HOURLY",
+          ageGroup: "Toddlers",
+          childrenCount: "1.5",
+        },
+      },
+      {
+        label: "availability-preview missing ageGroup",
+        method: "GET",
+        path: `/centers/${centerAId}/availability-preview`,
+        query: {
+          startTime: bookingStart.toISOString(),
+          endTime: bookingEnd.toISOString(),
+          careType: "HOURLY",
+        },
+      },
+      {
+        label: "coverage endTime <= startTime",
+        method: "GET",
+        path: `/centers/${centerAId}/coverage`,
+        query: {
+          startTime: bookingEnd.toISOString(),
+          endTime: bookingStart.toISOString(),
+        },
+      },
+      {
+        label: "dashboard partial windowStart without windowEnd",
+        method: "GET",
+        path: "/dashboard",
+        query: { windowStart: bookingStart.toISOString() },
+      },
+      {
+        label: "shifts invalid centerId UUID",
+        method: "GET",
+        path: "/shifts",
+        query: { centerId: "not-a-uuid" },
+      },
+      {
+        label: "shifts to <= from",
+        method: "GET",
+        path: "/shifts",
+        query: {
+          centerId: centerAId,
+          from: bookingEnd.toISOString(),
+          to: bookingStart.toISOString(),
+        },
+      },
+      {
+        label: "POST shifts end <= start",
+        method: "POST",
+        path: "/shifts",
+        body: {
+          caregiverId: caregiverAId,
+          centerId: centerAId,
+          shiftStart: shiftEndIso,
+          shiftEnd: shiftStartIso,
+          supportedAgeGroups: ["Toddlers"],
+          maxConcurrentChildren: 2,
+        },
+      },
+      {
+        label: "bookings unsupported status filter",
+        method: "GET",
+        path: "/bookings",
+        query: { status: "UNKNOWN_STATUS" },
+      },
+      {
+        label: "bookings fractional limit",
+        method: "GET",
+        path: "/bookings",
+        query: { limit: "2.5" },
+      },
+      {
+        label: "bookings invalid boolean upcomingOnly",
+        method: "GET",
+        path: "/bookings",
+        query: { upcomingOnly: "yes" },
+      },
+      {
+        label: "notifications negative limit",
+        method: "GET",
+        path: "/notifications",
+        query: { limit: "-5" },
+      },
+      {
+        label: "non-UUID booking path segment",
+        method: "GET",
+        path: "/bookings/not-a-valid-uuid",
+      },
+    ];
+
+    for (const ic of invalidApiCases) {
+      const res = await callProvider({
+        method: ic.method,
+        path: ic.path,
+        query: ic.query ?? {},
+        headers: providerHeaders(provAFresh.csrfCookie),
+        cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+        body: ic.body,
+      });
+      assert.equal(
+        res.status,
+        400,
+        `Validation case "${ic.label}" must return HTTP 400, got ${res.status}: ${JSON.stringify(res.body)}`
+      );
+    }
+
+    console.log("  ✓ PA6 Private-storage .gitignore & repo hygiene guard verified");
+    console.log("  ✓ PA7 OperationActor true PROVIDER role & 7 admin-only privilege blocks verified");
+    console.log("  ✓ PA8 Concurrent OTP bursts (5x), concurrent verify & SMTP rollback verified");
+    console.log("  ✓ PA9 Dashboard SQL aggregates, 15 unread total, occupancy vs future availability & IST daily count verified");
+    console.log("  ✓ PA10 Check-in/out ID mismatch blocks & 15 runtime API query/body validation cases verified");
     console.log("==================================================================");
     console.log("ALL PHASE 4 PROVIDER PORTAL TESTS PASSED.");
     console.log("==================================================================");

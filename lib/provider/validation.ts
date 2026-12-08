@@ -180,17 +180,25 @@ export const providerCancelBookingSchema = z.object({
     .max(1000),
 });
 
-export const providerRescheduleBookingSchema = z.object({
-  newStartTime: z.string().datetime({ offset: true }),
-  newEndTime: z.string().datetime({ offset: true }),
-  newCareType: z.enum(["HOURLY", "FULL_DAY", "OVERNIGHT"]).optional(),
-  caregiverIds: z.array(uuidSchema).max(5).optional(),
-  reason: z
-    .string()
-    .trim()
-    .min(5, "Reschedule reason must be at least 5 characters.")
-    .max(1000),
-});
+export const providerRescheduleBookingSchema = z
+  .object({
+    newStartTime: z.string().datetime({ offset: true }),
+    newEndTime: z.string().datetime({ offset: true }),
+    newCareType: z.enum(["HOURLY", "FULL_DAY", "OVERNIGHT"]).optional(),
+    caregiverIds: z.array(uuidSchema).max(5).optional(),
+    reason: z
+      .string()
+      .trim()
+      .min(5, "Reschedule reason must be at least 5 characters.")
+      .max(1000),
+  })
+  .refine(
+    (val) => new Date(val.newEndTime).getTime() > new Date(val.newStartTime).getTime(),
+    {
+      message: "newEndTime must be strictly after newStartTime.",
+      path: ["newEndTime"],
+    }
+  );
 
 export const providerCheckInSchema = z.object({
   centerId: uuidSchema.optional(),
@@ -208,6 +216,7 @@ export const providerCheckInSchema = z.object({
  */
 export const providerCheckOutSchema = z.object({
   centerId: uuidSchema.optional(),
+  childId: uuidSchema.optional(),
   actualTimestamp: z.string().datetime({ offset: true }).optional(),
   authorizedGuardianName: z.string().trim().min(2).max(255),
   authorizedGuardianRelationship: z.string().trim().min(2).max(100),
@@ -232,7 +241,13 @@ export const providerAvailabilityRulesSchema = upsertAvailabilityRulesSchema.ext
     .default("Provider updated centre weekly operating rules"),
 });
 export const providerAvailabilityExceptionSchema =
-  createAvailabilityExceptionSchema;
+  createAvailabilityExceptionSchema.refine(
+    (val) => new Date(val.endTime).getTime() > new Date(val.startTime).getTime(),
+    {
+      message: "endTime must be strictly after startTime.",
+      path: ["endTime"],
+    }
+  );
 export const providerBookingPolicySchema = upsertBookingPolicySchema
   .omit({ overnightSafetyPolicyVerified: true })
   .extend({
@@ -244,8 +259,203 @@ export const providerBookingPolicySchema = upsertBookingPolicySchema
       .optional()
       .default("Provider updated centre booking policy"),
   });
-export const providerCreateShiftSchema = createCaregiverShiftSchema.extend({
-  caregiverId: uuidSchema,
-});
-export const providerUpdateShiftSchema = updateCaregiverShiftSchema;
+export const providerCreateShiftSchema = createCaregiverShiftSchema
+  .extend({
+    caregiverId: uuidSchema,
+  })
+  .refine(
+    (val) => new Date(val.shiftEnd).getTime() > new Date(val.shiftStart).getTime(),
+    {
+      message: "shiftEnd must be strictly after shiftStart.",
+      path: ["shiftEnd"],
+    }
+  );
+export const providerUpdateShiftSchema = updateCaregiverShiftSchema.refine(
+  (val) =>
+    !val.shiftStart ||
+    !val.shiftEnd ||
+    new Date(val.shiftEnd).getTime() > new Date(val.shiftStart).getTime(),
+  {
+    message: "shiftEnd must be strictly after shiftStart.",
+    path: ["shiftEnd"],
+  }
+);
+export const providerCancelShiftSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(5, "Shift cancellation reason must be at least 5 characters.")
+      .max(500),
+  })
+  .strict();
 export const providerAssignCaregiverSchema = assignCaregiverSchema;
+
+// ============================================================================
+// Runtime Query-Parameter Validation Schemas (Phase 4.1)
+// ============================================================================
+
+const strictPositiveIntQuery = (min: number, max: number, label: string) =>
+  z
+    .string()
+    .trim()
+    .regex(/^\d+$/, `${label} must be a positive whole integer.`)
+    .transform((v) => Number.parseInt(v, 10))
+    .refine((n) => Number.isSafeInteger(n) && n >= min && n <= max, {
+      message: `${label} must be an integer between ${min} and ${max}.`,
+    });
+
+const strictBooleanQuery = (label: string) =>
+  z
+    .enum(["true", "false"], {
+      message: `${label} must be 'true' or 'false'.`,
+    })
+    .transform((v) => v === "true");
+
+const isoDateTimeQuery = (label: string) =>
+  z
+    .string()
+    .trim()
+    .datetime({
+      offset: true,
+      message: `${label} must be a valid ISO-8601 timestamp with timezone offset (e.g. Z).`,
+    });
+
+export const providerDashboardQuerySchema = z
+  .object({
+    windowStart: isoDateTimeQuery("windowStart").optional(),
+    windowEnd: isoDateTimeQuery("windowEnd").optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if ((val.windowStart && !val.windowEnd) || (!val.windowStart && val.windowEnd)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["windowEnd"],
+        message: "Both windowStart and windowEnd must be provided together.",
+      });
+      return;
+    }
+    if (val.windowStart && val.windowEnd) {
+      const startMs = new Date(val.windowStart).getTime();
+      const endMs = new Date(val.windowEnd).getTime();
+      if (endMs <= startMs) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["windowEnd"],
+          message: "windowEnd must be strictly after windowStart.",
+        });
+      } else if (endMs - startMs > 14 * 24 * 60 * 60_000) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["windowEnd"],
+          message: "Dashboard availability window cannot exceed 14 days.",
+        });
+      }
+    }
+  });
+
+export const providerAvailabilityPreviewQuerySchema = z
+  .object({
+    startTime: isoDateTimeQuery("startTime"),
+    endTime: isoDateTimeQuery("endTime"),
+    careType: z
+      .enum(["HOURLY", "FULL_DAY", "OVERNIGHT"], {
+        message: "careType must be HOURLY, FULL_DAY, or OVERNIGHT.",
+      })
+      .optional()
+      .default("HOURLY"),
+    ageGroup: z
+      .string()
+      .trim()
+      .min(2, "ageGroup is required (min 2 characters).")
+      .max(60, "ageGroup cannot exceed 60 characters."),
+    childrenCount: strictPositiveIntQuery(1, 50, "childrenCount")
+      .optional()
+      .default(1),
+  })
+  .strict()
+  .refine(
+    (val) => new Date(val.endTime).getTime() > new Date(val.startTime).getTime(),
+    {
+      message: "endTime must be strictly after startTime.",
+      path: ["endTime"],
+    }
+  );
+
+export const providerCoverageQuerySchema = z
+  .object({
+    startTime: isoDateTimeQuery("startTime").optional(),
+    endTime: isoDateTimeQuery("endTime").optional(),
+  })
+  .strict()
+  .refine(
+    (val) =>
+      !val.startTime ||
+      !val.endTime ||
+      new Date(val.endTime).getTime() > new Date(val.startTime).getTime(),
+    {
+      message: "endTime must be strictly after startTime.",
+      path: ["endTime"],
+    }
+  );
+
+export const providerListCaregiversQuerySchema = z
+  .object({
+    centerId: uuidSchema.optional(),
+  })
+  .strict();
+
+export const providerListShiftsQuerySchema = z
+  .object({
+    centerId: uuidSchema,
+    caregiverId: uuidSchema.optional(),
+    from: isoDateTimeQuery("from").optional(),
+    to: isoDateTimeQuery("to").optional(),
+  })
+  .strict()
+  .refine(
+    (val) =>
+      !val.from ||
+      !val.to ||
+      new Date(val.to).getTime() > new Date(val.from).getTime(),
+    {
+      message: "'to' timestamp must be strictly after 'from' timestamp.",
+      path: ["to"],
+    }
+  );
+
+export const providerListBookingsQuerySchema = z
+  .object({
+    centerId: uuidSchema.optional(),
+    status: z
+      .enum([
+        "ALL",
+        "REQUESTED",
+        "CONFIRMED",
+        "CHECKED_IN",
+        "COMPLETED",
+        "CANCELLED",
+        "REJECTED",
+        "EXPIRED",
+        "NO_SHOW",
+      ])
+      .optional(),
+    search: z.string().trim().max(120).optional(),
+    upcomingOnly: strictBooleanQuery("upcomingOnly").optional().default(false),
+    flaggedOnly: strictBooleanQuery("flaggedOnly").optional().default(false),
+    limit: strictPositiveIntQuery(1, 100, "limit").optional().default(50),
+  })
+  .strict();
+
+export const providerAttendanceQuerySchema = z
+  .object({
+    centerId: uuidSchema.optional(),
+  })
+  .strict();
+
+export const providerListNotificationsQuerySchema = z
+  .object({
+    limit: strictPositiveIntQuery(1, 100, "limit").optional().default(30),
+  })
+  .strict();

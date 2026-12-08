@@ -50,6 +50,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Verify repository hygiene (reject tracked private storage & secrets)
+        run: ./node_modules/.bin/jiti scripts/check-repo-hygiene.ts
+
       # FIX: Generate Next.js global and route types
       # before running the TypeScript compiler.
       - name: Generate Next.js types

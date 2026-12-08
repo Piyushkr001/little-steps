@@ -21,6 +21,12 @@ import type {
   CareType,
 } from "../../lib/admin/types";
 import { ALLOWED_BOOKING_TRANSITIONS } from "../../lib/admin/validation";
+import {
+  assertAdminOperationActor,
+  isProviderActor,
+  type OperationalCaller,
+  resolveOperationActorContext,
+} from "../security/operation-actor";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import { checkCenterAvailability } from "./availability.service";
@@ -550,10 +556,14 @@ export async function confirmBooking(params: {
   caregiverIds?: string[];
   idempotencyKey?: string;
   actingProviderId?: string | null;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(
+    params.admin,
+    params.actingProviderId
+  );
   const sortedCaregiverIds = Array.from(
     new Set((params.caregiverIds ?? []).filter(Boolean))
   ).sort();
@@ -562,8 +572,8 @@ export async function confirmBooking(params: {
     actorScope,
     providerId: scopedProviderId,
   } = resolveAuthenticatedActorIdentity({
-    authenticatedUserId: params.admin.id,
-    actingProviderId: params.actingProviderId,
+    authenticatedUserId: actorCtx.userId,
+    actingProviderId: actorCtx.providerId,
   });
 
   const txResult = await db.transaction(async (tx) => {
@@ -595,8 +605,8 @@ export async function confirmBooking(params: {
     }
 
     if (
-      params.actingProviderId &&
-      preBooking.providerId !== params.actingProviderId
+      scopedProviderId &&
+      preBooking.providerId !== scopedProviderId
     ) {
       throw new AdminAuthError(
         "CROSS_PROVIDER_ACCESS_DENIED",
@@ -855,6 +865,7 @@ export async function confirmBooking(params: {
         summary: `Confirmed booking ${booking.bookingReference} at ${center.name}. Reason: ${reasonText}`,
         previousState: { status: "REQUESTED" },
         newState: {
+          ...actorCtx.auditFields,
           status: "CONFIRMED",
           ageGroup,
           calculatedAgeMonthsAtStart: ageEligibility.calculatedAgeMonthsAtStart,
@@ -974,17 +985,21 @@ export async function rejectBooking(params: {
   reason: string;
   idempotencyKey?: string;
   actingProviderId?: string | null;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(
+    params.admin,
+    params.actingProviderId
+  );
   const {
     actorUserId: actorId,
     actorScope,
     providerId: scopedProviderId,
   } = resolveAuthenticatedActorIdentity({
-    authenticatedUserId: params.admin.id,
-    actingProviderId: params.actingProviderId,
+    authenticatedUserId: actorCtx.userId,
+    actingProviderId: actorCtx.providerId,
   });
 
   const txResult = await db.transaction(async (tx) => {
@@ -1012,8 +1027,8 @@ export async function rejectBooking(params: {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
     if (
-      params.actingProviderId &&
-      preBooking.providerId !== params.actingProviderId
+      scopedProviderId &&
+      preBooking.providerId !== scopedProviderId
     ) {
       throw new AdminAuthError(
         "CROSS_PROVIDER_ACCESS_DENIED",
@@ -1085,7 +1100,12 @@ export async function rejectBooking(params: {
         entityId: booking.id,
         summary: `Rejected booking ${booking.bookingReference}. Reason: ${params.reason}`,
         previousState: { status: booking.status },
-        newState: { status: "REJECTED", reason: params.reason, releasedCount },
+        newState: {
+          ...actorCtx.auditFields,
+          status: "REJECTED",
+          reason: params.reason,
+          releasedCount,
+        },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
       },
@@ -1151,18 +1171,29 @@ export async function cancelBooking(params: {
   idempotencyKey?: string;
   actingProviderId?: string | null;
   actingParentId?: string | null;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(
+    params.admin,
+    params.actingProviderId
+  );
+  if (params.bypassCutoff && isProviderActor(params.admin)) {
+    throw new AdminAuthError(
+      "ADMIN_PRIVILEGE_REQUIRED",
+      "Only administrators can bypass booking cancellation cutoffs.",
+      403
+    );
+  }
   const {
     actorUserId: actorId,
     actorScope,
     providerId: scopedProviderId,
   } = resolveAuthenticatedActorIdentity({
-    authenticatedUserId: params.admin.id,
+    authenticatedUserId: actorCtx.userId,
     actingParentId: params.actingParentId,
-    actingProviderId: params.actingProviderId,
+    actingProviderId: actorCtx.providerId,
   });
 
   const txResult = await db.transaction(async (tx) => {
@@ -1192,8 +1223,8 @@ export async function cancelBooking(params: {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
     if (
-      params.actingProviderId &&
-      preBooking.providerId !== params.actingProviderId
+      scopedProviderId &&
+      preBooking.providerId !== scopedProviderId
     ) {
       throw new AdminAuthError(
         "CROSS_PROVIDER_ACCESS_DENIED",
@@ -1308,6 +1339,7 @@ export async function cancelBooking(params: {
           paymentStatus: booking.paymentStatus,
         },
         newState: {
+          ...actorCtx.auditFields,
           status: "CANCELLED",
           paymentStatus: booking.paymentStatus,
           cancellationReason: params.reason,
@@ -1395,10 +1427,21 @@ export async function rescheduleBooking(params: {
   bypassCutoff?: boolean;
   idempotencyKey?: string;
   actingProviderId?: string | null;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(
+    params.admin,
+    params.actingProviderId
+  );
+  if (params.bypassCutoff && isProviderActor(params.admin)) {
+    throw new AdminAuthError(
+      "ADMIN_PRIVILEGE_REQUIRED",
+      "Only administrators can bypass booking modification cutoffs.",
+      403
+    );
+  }
   if (
     Number.isNaN(params.newStartTime.getTime()) ||
     Number.isNaN(params.newEndTime.getTime()) ||
@@ -1419,8 +1462,8 @@ export async function rescheduleBooking(params: {
     actorScope,
     providerId: scopedProviderId,
   } = resolveAuthenticatedActorIdentity({
-    authenticatedUserId: params.admin.id,
-    actingProviderId: params.actingProviderId,
+    authenticatedUserId: actorCtx.userId,
+    actingProviderId: actorCtx.providerId,
   });
 
   const txResult = await db.transaction(async (tx) => {
@@ -1453,8 +1496,8 @@ export async function rescheduleBooking(params: {
       throw new AdminAuthError("BOOKING_NOT_FOUND", "Booking not found.", 404);
     }
     if (
-      params.actingProviderId &&
-      preBooking.providerId !== params.actingProviderId
+      scopedProviderId &&
+      preBooking.providerId !== scopedProviderId
     ) {
       throw new AdminAuthError(
         "CROSS_PROVIDER_ACCESS_DENIED",
@@ -1677,6 +1720,7 @@ export async function rescheduleBooking(params: {
           totalAmount: booking.totalAmount,
         },
         newState: {
+          ...actorCtx.auditFields,
           startTime: params.newStartTime.toISOString(),
           endTime: params.newEndTime.toISOString(),
           careType,
@@ -1748,6 +1792,10 @@ export async function expireOrNoShowBooking(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
+  assertAdminOperationActor(
+    params.admin,
+    "Only administrators can manually expire or mark bookings as no-show."
+  );
   return db.transaction(async (tx) => {
     const [preBooking] = await tx
       .select()

@@ -16,6 +16,12 @@ import type {
   AttendanceEventType,
   AuthenticatedAdmin,
 } from "../../lib/admin/types";
+import {
+  assertAdminOperationActor,
+  isProviderActor,
+  type OperationalCaller,
+  resolveOperationActorContext,
+} from "../security/operation-actor";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import {
@@ -90,17 +96,21 @@ export async function checkInChild(params: {
   notes?: string;
   idempotencyKey?: string;
   actingProviderId?: string | null;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(
+    params.admin,
+    params.actingProviderId
+  );
   const {
     actorUserId: actorId,
     actorScope,
     providerId: scopedProviderId,
   } = resolveAuthenticatedActorIdentity({
-    authenticatedUserId: params.admin.id,
-    actingProviderId: params.actingProviderId,
+    authenticatedUserId: actorCtx.userId,
+    actingProviderId: actorCtx.providerId,
   });
 
   const txResult = await db.transaction(async (tx) => {
@@ -344,8 +354,8 @@ export async function checkInChild(params: {
         centerId: booking.centerId,
         eventType,
         eventTimestamp: now,
-        performedBy: params.admin.id,
-        performedByRole: params.actingProviderId ? "PROVIDER" : params.admin.role,
+        performedBy: actorCtx.userId,
+        performedByRole: actorCtx.actorRole,
         authorizedGuardianName: params.authorizedGuardianName.trim(),
         authorizedGuardianRelationship:
           params.authorizedGuardianRelationship.trim(),
@@ -377,6 +387,7 @@ export async function checkInChild(params: {
         summary: `Checked in child for booking ${booking.bookingReference} (${eventType}); physical occupancy now ${newPhysicalOccupancy}/${center.approvedCapacity}`,
         previousState: { status: "CONFIRMED" },
         newState: {
+          ...actorCtx.auditFields,
           status: "CHECKED_IN",
           eventType,
           attendanceEventId: createdEvent.id,
@@ -475,10 +486,25 @@ export async function checkOutChild(params: {
   notes?: string;
   idempotencyKey?: string;
   actingProviderId?: string | null;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
+  const actorCtx = resolveOperationActorContext(
+    params.admin,
+    params.actingProviderId
+  );
+  if (
+    isProviderActor(params.admin) &&
+    (params.pickupVerificationMethod === "ADMIN_VERIFIED_OVERRIDE" ||
+      params.emergencyOverride !== undefined)
+  ) {
+    throw new AdminAuthError(
+      "PROVIDER_EMERGENCY_OVERRIDE_FORBIDDEN",
+      "Providers cannot approve or execute emergency pickup overrides. Contact Little Steps Safeguarding Operations.",
+      403
+    );
+  }
   if (!params.pickupVerified) {
     throw new AdminAuthError(
       "UNAUTHORIZED_PICKUP",
@@ -492,8 +518,8 @@ export async function checkOutChild(params: {
     actorScope,
     providerId: scopedProviderId,
   } = resolveAuthenticatedActorIdentity({
-    authenticatedUserId: params.admin.id,
-    actingProviderId: params.actingProviderId,
+    authenticatedUserId: actorCtx.userId,
+    actingProviderId: actorCtx.providerId,
   });
 
   const txResult = await db.transaction(async (tx) => {
@@ -728,8 +754,8 @@ export async function checkOutChild(params: {
         centerId: booking.centerId,
         eventType,
         eventTimestamp: now,
-        performedBy: params.admin.id,
-        performedByRole: params.actingProviderId ? "PROVIDER" : params.admin.role,
+        performedBy: actorCtx.userId,
+        performedByRole: actorCtx.actorRole,
         authorizedGuardianName: pickupResult.verifiedPersonName,
         authorizedGuardianRelationship: pickupResult.verifiedRelationship,
         pickupVerificationMethod: params.pickupVerificationMethod,
@@ -767,6 +793,7 @@ export async function checkOutChild(params: {
         summary: `Checked out child for booking ${booking.bookingReference} (${eventType}, basis=${pickupResult.authorizationBasis}); physical occupancy now ${newPhysicalOccupancy}/${center?.approvedCapacity ?? 0}`,
         previousState: { status: "CHECKED_IN" },
         newState: {
+          ...actorCtx.auditFields,
           status: "COMPLETED",
           eventType,
           lateMinutes,
@@ -861,6 +888,10 @@ export async function recordAttendanceCorrection(params: {
   ipAddress?: string;
   userAgent?: string;
 }) {
+  assertAdminOperationActor(
+    params.admin,
+    "Only authenticated administrators can record attendance corrections."
+  );
   return db.transaction(async (tx) => {
     const now = new Date();
     const idemp = await checkScopedIdempotencyInsideTx(tx, {
