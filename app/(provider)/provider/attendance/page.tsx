@@ -5,8 +5,10 @@ import {
   AlertCircle,
   CheckCircle2,
   ClipboardCheck,
+  Loader2,
   LogIn,
   LogOut,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
@@ -37,18 +39,14 @@ import {
   providerBookingsApi,
 } from "@/lib/api/provider-api";
 import { extractProviderApiError } from "@/lib/api/provider-axios-client";
+import {
+  classifyPickupDelegateState,
+  evaluateCheckoutSubmissionState,
+  type AuthorizedPickupOption,
+  type PickupLookupState,
+  type ProviderPickupMethod,
+} from "@/lib/provider/pickup-ux";
 import type { ProviderBookingListItem } from "@/lib/provider/types";
-
-interface AuthorizedPickupItem {
-  id: string;
-  pickupPersonName: string;
-  relationship: string;
-  verificationMethod: string;
-  authorizationStatus: string;
-  effectiveStatus: string;
-  hasGuardianPin: boolean;
-  maskedContactPhone: string | null;
-}
 
 export default function ProviderAttendancePage() {
   const [centersList, setCentersList] = useState<
@@ -82,12 +80,13 @@ export default function ProviderAttendancePage() {
   const [checkOutTarget, setCheckOutTarget] =
     useState<ProviderBookingListItem | null>(null);
   const [authorizedPickups, setAuthorizedPickups] = useState<
-    AuthorizedPickupItem[]
+    AuthorizedPickupOption[]
   >([]);
+  const [pickupLookupState, setPickupLookupState] =
+    useState<PickupLookupState>("idle");
   const [pickupLoadError, setPickupLoadError] = useState<string | null>(null);
-  const [pickupMethod, setPickupMethod] = useState<
-    "GOVERNMENT_ID" | "GUARDIAN_PIN" | "AUTHORIZED_PICKUP_LIST"
-  >("GOVERNMENT_ID");
+  const [pickupMethod, setPickupMethod] =
+    useState<ProviderPickupMethod>("GOVERNMENT_ID");
   const [selectedPickupId, setSelectedPickupId] = useState("");
   const [guardianPin, setGuardianPin] = useState("");
 
@@ -130,6 +129,23 @@ export default function ProviderAttendancePage() {
     };
   }, []);
 
+  const loadAuthorizedPickupsForBooking = async (bookingId: string) => {
+    setPickupLookupState("loading");
+    setPickupLoadError(null);
+    try {
+      const detail = await providerBookingsApi.getDetail(bookingId);
+      setAuthorizedPickups(detail.data.authorizedPickups);
+      setPickupLookupState("loaded");
+    } catch (err) {
+      setAuthorizedPickups([]);
+      setSelectedPickupId("");
+      setPickupLookupState("error");
+      setPickupLoadError(
+        `Unable to verify registered pickup delegates: ${extractProviderApiError(err)}`
+      );
+    }
+  };
+
   const openCheckOut = async (bk: ProviderBookingListItem) => {
     setCheckOutTarget(bk);
     setGuardianName(bk.parentName);
@@ -139,16 +155,20 @@ export default function ProviderAttendancePage() {
     setGuardianPin("");
     setNotes("");
     setAuthorizedPickups([]);
-    setPickupLoadError(null);
-    try {
-      const detail = await providerBookingsApi.getDetail(bk.id);
-      setAuthorizedPickups(detail.data.authorizedPickups);
-    } catch (err) {
-      setPickupLoadError(
-        `Unable to load registered pickup delegates: ${extractProviderApiError(err)}`
-      );
-    }
+    await loadAuthorizedPickupsForBooking(bk.id);
   };
+
+  const checkoutReadiness = evaluateCheckoutSubmissionState({
+    pickupLookupState,
+    pickupLoadError,
+    pickupMethod,
+    selectedPickupId,
+    authorizedPickups,
+    guardianName,
+    guardianRelationship: guardianRel,
+    registeredParentName: checkOutTarget?.parentName ?? "",
+    guardianPin,
+  });
 
   const handleCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,6 +199,13 @@ export default function ProviderAttendancePage() {
   const handleCheckOut = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!checkOutTarget) return;
+    if (!checkoutReadiness.canSubmit) {
+      setError(
+        checkoutReadiness.blockingMessage ??
+          "Pickup authorization cannot be verified yet."
+      );
+      return;
+    }
     setSubmitting(true);
     setError(null);
     setFeedback(null);
@@ -495,20 +522,76 @@ export default function ProviderAttendancePage() {
           </DialogHeader>
 
           <form onSubmit={handleCheckOut} className="space-y-3">
-            {pickupLoadError && (
+            {pickupLookupState === "loading" && (
+              <div className="flex items-center gap-2 rounded-xl border border-[#d7ece8] bg-[#F6FBF9] p-3 text-xs text-[#087F78] dark:bg-muted/40">
+                <Loader2 className="size-4 animate-spin shrink-0" />
+                <span>
+                  Loading guardian-confirmed authorized pickup delegates...
+                </span>
+              </div>
+            )}
+
+            {pickupLookupState === "error" && (
               <Alert variant="destructive">
                 <AlertCircle className="size-4" />
-                <AlertTitle>Delegate List Unavailable</AlertTitle>
-                <AlertDescription className="text-xs">
-                  {pickupLoadError}
+                <AlertTitle>Delegate Lookup Unavailable</AlertTitle>
+                <AlertDescription className="mt-1 space-y-2 text-xs">
+                  <p>{pickupLoadError}</p>
+                  <p>
+                    Delegate-based release is paused until lookup succeeds.
+                    Direct release to the registered parent (
+                    <strong>{checkOutTarget?.parentName}</strong>) with
+                    Government Photo ID remains available and is verified
+                    server-side.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      checkOutTarget &&
+                      void loadAuthorizedPickupsForBooking(checkOutTarget.id)
+                    }
+                    className="gap-1.5"
+                  >
+                    <RefreshCw className="size-3.5" />
+                    Retry Delegate Lookup
+                  </Button>
                 </AlertDescription>
               </Alert>
             )}
-            {authorizedPickups.length > 0 && (
-              <div className="space-y-1.5 rounded-xl bg-[#F6FBF9] p-3 text-xs dark:bg-muted/40">
-                <p className="font-semibold text-slate-700 dark:text-foreground">
-                  Registered Pickup Delegates (Optional Selection)
-                </p>
+
+            {pickupLookupState === "loaded" && authorizedPickups.length === 0 && (
+              <div className="rounded-xl border border-dashed p-3 text-xs text-slate-600 dark:text-muted-foreground">
+                No additional pickup delegates are registered for this child.
+                Release is permitted only to registered parent{" "}
+                <strong>{checkOutTarget?.parentName}</strong> (verified via
+                Government Photo ID), or via Little Steps Admin Safeguarding
+                two-administrator emergency approval.
+              </div>
+            )}
+
+            {pickupLookupState === "loaded" && authorizedPickups.length > 0 && (
+              <div className="space-y-2 rounded-xl bg-[#F6FBF9] p-3 text-xs dark:bg-muted/40">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-700 dark:text-foreground">
+                    Registered Pickup Delegates (
+                    {checkoutReadiness.activeDelegateCount} verified active)
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() =>
+                      checkOutTarget &&
+                      void loadAuthorizedPickupsForBooking(checkOutTarget.id)
+                    }
+                  >
+                    <RefreshCw className="mr-1 size-3" />
+                    Refresh
+                  </Button>
+                </div>
                 <select
                   aria-label="Select registered authorized pickup delegate"
                   value={selectedPickupId}
@@ -519,6 +602,9 @@ export default function ProviderAttendancePage() {
                     if (found) {
                       setGuardianName(found.pickupPersonName);
                       setGuardianRel(found.relationship);
+                    } else if (checkOutTarget) {
+                      setGuardianName(checkOutTarget.parentName);
+                      setGuardianRel("Parent");
                     }
                   }}
                   className="h-9 w-full rounded-lg border bg-white px-2.5 text-xs dark:bg-card"
@@ -526,17 +612,45 @@ export default function ProviderAttendancePage() {
                   <option value="">
                     Registered Parent ({checkOutTarget?.parentName})
                   </option>
-                  {authorizedPickups.map((p) => (
-                    <option
-                      key={p.id}
-                      value={p.id}
-                      disabled={p.effectiveStatus !== "ACTIVE"}
-                    >
-                      {p.pickupPersonName} ({p.relationship}) —{" "}
-                      {p.effectiveStatus}
-                    </option>
-                  ))}
+                  {authorizedPickups.map((p) => {
+                    const statusInfo = classifyPickupDelegateState(p);
+                    return (
+                      <option
+                        key={p.id}
+                        value={p.id}
+                        disabled={!statusInfo.eligible}
+                      >
+                        {p.pickupPersonName} ({p.relationship}) —{" "}
+                        {statusInfo.label}
+                      </option>
+                    );
+                  })}
                 </select>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {authorizedPickups.map((p) => {
+                    const statusInfo = classifyPickupDelegateState(p);
+                    return (
+                      <Badge
+                        key={p.id}
+                        variant={
+                          statusInfo.state === "VERIFIED"
+                            ? "default"
+                            : statusInfo.state === "REVOKED" ||
+                                statusInfo.state === "EXPIRED"
+                              ? "destructive"
+                              : "secondary"
+                        }
+                        className={
+                          statusInfo.state === "VERIFIED"
+                            ? "bg-[#087F78] text-[10px] text-white"
+                            : "text-[10px]"
+                        }
+                      >
+                        {p.pickupPersonName}: {statusInfo.label}
+                      </Badge>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -606,6 +720,13 @@ export default function ProviderAttendancePage() {
               />
             </div>
 
+            {checkoutReadiness.blockingMessage &&
+              pickupLookupState !== "loading" && (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+                  {checkoutReadiness.blockingMessage}
+                </p>
+              )}
+
             <DialogFooter>
               <Button
                 type="button"
@@ -616,10 +737,14 @@ export default function ProviderAttendancePage() {
               </Button>
               <Button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !checkoutReadiness.canSubmit}
                 className="bg-[#087F78] text-white"
               >
-                {submitting ? "Verifying..." : "Complete Verified Check Out"}
+                {submitting
+                  ? "Verifying..."
+                  : pickupLookupState === "loading"
+                    ? "Loading Delegates..."
+                    : "Complete Verified Check Out"}
               </Button>
             </DialogFooter>
           </form>

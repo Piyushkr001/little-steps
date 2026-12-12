@@ -64,7 +64,7 @@ import {
   getProviderCenterCoverage,
   getProviderDashboard,
   getProviderProfile,
-  listProviderBookings,
+  listProviderBookingsPaginated,
   listProviderCaregivers,
   listProviderCaregiverShifts,
   listProviderCenters,
@@ -902,19 +902,30 @@ export async function dispatchProviderApiRequest(
       const parsedQuery = providerListBookingsQuerySchema.parse(
         cleanQueryParams(req.query)
       );
-      const data = await listProviderBookings(
+      const result = await listProviderBookingsPaginated(
         provider,
         {
           centerId: parsedQuery.centerId,
           status: parsedQuery.status,
           search: parsedQuery.search,
+          from: parsedQuery.from ? new Date(parsedQuery.from) : undefined,
+          to: parsedQuery.to ? new Date(parsedQuery.to) : undefined,
           upcomingOnly: parsedQuery.upcomingOnly,
           flaggedOnly: parsedQuery.flaggedOnly,
           limit: parsedQuery.limit,
+          page: parsedQuery.page,
+          offset: parsedQuery.offset,
         },
         ctx
       );
-      return { status: 200, body: { success: true, data } };
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: result.items,
+          meta: result.pagination,
+        },
+      };
     }
 
     if (

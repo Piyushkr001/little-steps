@@ -41,9 +41,12 @@ import {
 import { extractProviderApiError } from "@/lib/api/provider-axios-client";
 import type {
   ProviderBookingListItem,
+  ProviderBookingsPaginationMeta,
   ProviderCaregiverRecord,
   ProviderCenterSummary,
 } from "@/lib/provider/types";
+
+const BOOKINGS_PAGE_SIZE = 20;
 
 function ProviderBookingsContent() {
   const searchParams = useSearchParams();
@@ -65,6 +68,11 @@ function ProviderBookingsContent() {
   const [statusFilter, setStatusFilter] = useState(initialStatus);
   const [flaggedOnly, setFlaggedOnly] = useState(initialFlagged);
   const [search, setSearch] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] =
+    useState<ProviderBookingsPaginationMeta | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Action dialogs
@@ -86,16 +94,52 @@ function ProviderBookingsContent() {
     status?: string;
     flagged?: boolean;
     q?: string;
+    from?: string;
+    to?: string;
+    nextPage?: number;
   }) => {
     setError(null);
+    const effectiveFrom = opts?.from !== undefined ? opts.from : fromDate;
+    const effectiveTo = opts?.to !== undefined ? opts.to : toDate;
+    const targetPage = opts?.nextPage ?? page;
+
+    let fromIso: string | undefined;
+    let toIso: string | undefined;
+    if (effectiveFrom) {
+      const d = new Date(`${effectiveFrom}T00:00:00.000Z`);
+      if (Number.isNaN(d.getTime())) {
+        setError("Invalid 'From' date filter.");
+        return;
+      }
+      fromIso = d.toISOString();
+    }
+    if (effectiveTo) {
+      const d = new Date(`${effectiveTo}T23:59:59.999Z`);
+      if (Number.isNaN(d.getTime())) {
+        setError("Invalid 'To' date filter.");
+        return;
+      }
+      toIso = d.toISOString();
+    }
+    if (fromIso && toIso && new Date(toIso) <= new Date(fromIso)) {
+      setError("Date filter 'To' must be on or after 'From'.");
+      return;
+    }
+
     try {
       const res = await providerBookingsApi.list({
         centerId: (opts?.centerId ?? centerFilter) || undefined,
         status: opts?.status ?? statusFilter,
         flaggedOnly: opts?.flagged ?? flaggedOnly,
         search: (opts?.q ?? search).trim() || undefined,
+        from: fromIso,
+        to: toIso,
+        limit: BOOKINGS_PAGE_SIZE,
+        page: targetPage,
       });
       setBookingsList(res.data);
+      setPagination(res.meta ?? null);
+      setPage(res.meta?.page ?? targetPage);
     } catch (err) {
       setError(extractProviderApiError(err));
     }
@@ -109,6 +153,8 @@ function ProviderBookingsContent() {
       providerBookingsApi.list({
         status: initialStatus,
         flaggedOnly: initialFlagged,
+        limit: BOOKINGS_PAGE_SIZE,
+        page: 1,
       }),
     ])
       .then(([cRes, cgRes, bRes]) => {
@@ -116,6 +162,7 @@ function ProviderBookingsContent() {
         setCentersList(cRes.data);
         setCaregiversList(cgRes.data);
         setBookingsList(bRes.data);
+        setPagination(bRes.meta ?? null);
       })
       .catch((err) => {
         if (!cancelled) setError(extractProviderApiError(err));
@@ -267,6 +314,12 @@ function ProviderBookingsContent() {
               placeholder="Search reference, child, parent, centre..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void fetchBookings({ nextPage: 1 });
+                }
+              }}
               className="pl-9"
             />
           </div>
@@ -276,7 +329,7 @@ function ProviderBookingsContent() {
             value={centerFilter}
             onChange={(e) => {
               setCenterFilter(e.target.value);
-              void fetchBookings({ centerId: e.target.value });
+              void fetchBookings({ centerId: e.target.value, nextPage: 1 });
             }}
             className="h-9 rounded-lg border bg-white px-3 text-sm dark:bg-card"
           >
@@ -293,7 +346,7 @@ function ProviderBookingsContent() {
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
-              void fetchBookings({ status: e.target.value });
+              void fetchBookings({ status: e.target.value, nextPage: 1 });
             }}
             className="h-9 rounded-lg border bg-white px-3 text-sm dark:bg-card"
           >
@@ -306,13 +359,29 @@ function ProviderBookingsContent() {
             <option value="REJECTED">Rejected</option>
           </select>
 
+          <Input
+            type="date"
+            aria-label="Filter bookings from date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="h-9 w-36 text-xs"
+          />
+
+          <Input
+            type="date"
+            aria-label="Filter bookings to date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="h-9 w-36 text-xs"
+          />
+
           <Button
             size="sm"
             variant={flaggedOnly ? "destructive" : "outline"}
             onClick={() => {
               const next = !flaggedOnly;
               setFlaggedOnly(next);
-              void fetchBookings({ flagged: next });
+              void fetchBookings({ flagged: next, nextPage: 1 });
             }}
           >
             <AlertTriangle className="mr-1.5 size-3.5" />
@@ -321,7 +390,7 @@ function ProviderBookingsContent() {
 
           <Button
             size="sm"
-            onClick={() => void fetchBookings()}
+            onClick={() => void fetchBookings({ nextPage: 1 })}
             className="bg-[#087F78] text-white hover:bg-[#066963]"
           >
             Apply
@@ -507,6 +576,40 @@ function ProviderBookingsContent() {
               </CardContent>
             </Card>
           ))}
+
+          {pagination && pagination.total > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#d7ece8] bg-white px-4 py-3 text-xs text-slate-600 dark:bg-card dark:text-muted-foreground">
+              <span>
+                Showing {pagination.offset + 1}–
+                {Math.min(
+                  pagination.offset + bookingsList.length,
+                  pagination.total
+                )}{" "}
+                of <strong>{pagination.total}</strong> matching booking(s)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={page <= 1}
+                  onClick={() => void fetchBookings({ nextPage: page - 1 })}
+                >
+                  Previous
+                </Button>
+                <span className="font-medium">
+                  Page {pagination.page} of {Math.max(1, pagination.totalPages)}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!pagination.hasMore}
+                  onClick={() => void fetchBookings({ nextPage: page + 1 })}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

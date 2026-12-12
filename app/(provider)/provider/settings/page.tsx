@@ -19,6 +19,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { providerCentersApi } from "@/lib/api/provider-api";
 import { extractProviderApiError } from "@/lib/api/provider-axios-client";
 import type { ProviderCenterSummary } from "@/lib/provider/types";
+import {
+  PROVIDER_POLICY_LIMITS,
+  type ProviderSettingsField,
+  validateProviderSettingsForm,
+} from "@/lib/provider/validation";
 
 export default function ProviderSettingsPage() {
   const [centersList, setCentersList] = useState<ProviderCenterSummary[]>([]);
@@ -27,6 +32,18 @@ export default function ProviderSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<ProviderSettingsField, string>>
+  >({});
+
+  const clearFieldError = (field: ProviderSettingsField) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   const [currency, setCurrency] = useState("USD");
   const [hourlyRate, setHourlyRate] = useState("25.00");
@@ -82,6 +99,7 @@ export default function ProviderSettingsPage() {
     if (!centerId) return;
     setError(null);
     setFeedback(null);
+    setFieldErrors({});
     try {
       const res = await providerCentersApi.getAvailabilityBundle(centerId);
       applyPolicyToForm(res.data.policy);
@@ -130,38 +148,35 @@ export default function ProviderSettingsPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCenterId) return;
-    setSaving(true);
     setError(null);
     setFeedback(null);
+
+    const validation = validateProviderSettingsForm({
+      currency,
+      hourlyRate,
+      fullDayRate,
+      overnightRate,
+      holdDurationMinutes,
+      cancellationCutoffMinutes,
+      modificationCutoffMinutes,
+      staffingAssignmentMode: staffingMode,
+    });
+
+    if (!validation.ok) {
+      setFieldErrors(validation.fieldErrors);
+      setError(
+        "Please fix the highlighted booking policy validation errors before saving."
+      );
+      return;
+    }
+
+    setFieldErrors({});
+    setSaving(true);
     try {
-      const parsedCancelCutoff = Number(cancellationCutoffMinutes);
-      const parsedModCutoff = Number(modificationCutoffMinutes);
-      const parsedHoldDuration = Number(holdDurationMinutes);
-      await providerCentersApi.saveBookingPolicy(selectedCenterId, {
-        currency: currency.trim().toUpperCase(),
-        hourlyRate,
-        fullDayRate,
-        overnightRate,
-        cancellationCutoffMinutes:
-          cancellationCutoffMinutes.trim() !== "" &&
-          Number.isInteger(parsedCancelCutoff) &&
-          parsedCancelCutoff >= 0
-            ? parsedCancelCutoff
-            : 120,
-        modificationCutoffMinutes:
-          modificationCutoffMinutes.trim() !== "" &&
-          Number.isInteger(parsedModCutoff) &&
-          parsedModCutoff >= 0
-            ? parsedModCutoff
-            : 120,
-        holdDurationMinutes:
-          holdDurationMinutes.trim() !== "" &&
-          Number.isInteger(parsedHoldDuration) &&
-          parsedHoldDuration >= 5
-            ? parsedHoldDuration
-            : 15,
-        staffingAssignmentMode: staffingMode,
-      });
+      await providerCentersApi.saveBookingPolicy(
+        selectedCenterId,
+        validation.payload
+      );
       setFeedback("Centre booking policy updated.");
     } catch (err) {
       setError(extractProviderApiError(err));
@@ -238,23 +253,37 @@ export default function ProviderSettingsPage() {
             </div>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleSave} className="grid gap-4 sm:grid-cols-2">
+            <form onSubmit={handleSave} noValidate className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="pol-curr">Currency (ISO-4217)</Label>
                 <Input
                   id="pol-curr"
                   maxLength={3}
                   value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.currency)}
+                  aria-describedby={fieldErrors.currency ? "pol-curr-err" : undefined}
+                  onChange={(e) => {
+                    setCurrency(e.target.value);
+                    clearFieldError("currency");
+                  }}
                   required
                 />
+                {fieldErrors.currency && (
+                  <p id="pol-curr-err" className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.currency}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="pol-mode">Staffing Assignment Mode</Label>
                 <select
                   id="pol-mode"
                   value={staffingMode}
-                  onChange={(e) => setStaffingMode(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.staffingAssignmentMode)}
+                  onChange={(e) => {
+                    setStaffingMode(e.target.value);
+                    clearFieldError("staffingAssignmentMode");
+                  }}
                   className="h-9 w-full rounded-lg border bg-white px-2.5 text-sm dark:bg-card"
                 >
                   <option value="ROSTER_RATIO_WITH_OPTIONAL_NAMED">
@@ -264,64 +293,155 @@ export default function ProviderSettingsPage() {
                     Named Shift-Bound Caregiver Required
                   </option>
                 </select>
+                {fieldErrors.staffingAssignmentMode && (
+                  <p className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.staffingAssignmentMode}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="pol-hr">Hourly Rate</Label>
                 <Input
                   id="pol-hr"
                   value={hourlyRate}
-                  onChange={(e) => setHourlyRate(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.hourlyRate)}
+                  aria-describedby={fieldErrors.hourlyRate ? "pol-hr-err" : undefined}
+                  onChange={(e) => {
+                    setHourlyRate(e.target.value);
+                    clearFieldError("hourlyRate");
+                  }}
                   required
                 />
+                {fieldErrors.hourlyRate && (
+                  <p id="pol-hr-err" className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.hourlyRate}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="pol-fd">Full-Day Rate</Label>
                 <Input
                   id="pol-fd"
                   value={fullDayRate}
-                  onChange={(e) => setFullDayRate(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.fullDayRate)}
+                  aria-describedby={fieldErrors.fullDayRate ? "pol-fd-err" : undefined}
+                  onChange={(e) => {
+                    setFullDayRate(e.target.value);
+                    clearFieldError("fullDayRate");
+                  }}
                   required
                 />
+                {fieldErrors.fullDayRate && (
+                  <p id="pol-fd-err" className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.fullDayRate}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="pol-on">Overnight Rate</Label>
                 <Input
                   id="pol-on"
                   value={overnightRate}
-                  onChange={(e) => setOvernightRate(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.overnightRate)}
+                  aria-describedby={fieldErrors.overnightRate ? "pol-on-err" : undefined}
+                  onChange={(e) => {
+                    setOvernightRate(e.target.value);
+                    clearFieldError("overnightRate");
+                  }}
                   required
                 />
+                {fieldErrors.overnightRate && (
+                  <p id="pol-on-err" className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.overnightRate}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="pol-hold">Hold Duration (minutes)</Label>
+                <Label htmlFor="pol-hold">
+                  Hold Duration ({PROVIDER_POLICY_LIMITS.holdDurationMinutes.min}–
+                  {PROVIDER_POLICY_LIMITS.holdDurationMinutes.max} minutes)
+                </Label>
                 <Input
                   id="pol-hold"
                   type="number"
-                  min={5}
-                  max={60}
+                  step={1}
+                  min={PROVIDER_POLICY_LIMITS.holdDurationMinutes.min}
+                  max={PROVIDER_POLICY_LIMITS.holdDurationMinutes.max}
                   value={holdDurationMinutes}
-                  onChange={(e) => setHoldDurationMinutes(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.holdDurationMinutes)}
+                  aria-describedby={
+                    fieldErrors.holdDurationMinutes ? "pol-hold-err" : undefined
+                  }
+                  onChange={(e) => {
+                    setHoldDurationMinutes(e.target.value);
+                    clearFieldError("holdDurationMinutes");
+                  }}
                 />
+                {fieldErrors.holdDurationMinutes && (
+                  <p id="pol-hold-err" className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.holdDurationMinutes}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="pol-cancel">Cancellation Cutoff (minutes)</Label>
+                <Label htmlFor="pol-cancel">
+                  Cancellation Cutoff (
+                  {PROVIDER_POLICY_LIMITS.cancellationCutoffMinutes.min}–
+                  {PROVIDER_POLICY_LIMITS.cancellationCutoffMinutes.max} minutes)
+                </Label>
                 <Input
                   id="pol-cancel"
                   type="number"
-                  min={0}
+                  step={1}
+                  min={PROVIDER_POLICY_LIMITS.cancellationCutoffMinutes.min}
+                  max={PROVIDER_POLICY_LIMITS.cancellationCutoffMinutes.max}
                   value={cancellationCutoffMinutes}
-                  onChange={(e) => setCancellationCutoffMinutes(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.cancellationCutoffMinutes)}
+                  aria-describedby={
+                    fieldErrors.cancellationCutoffMinutes
+                      ? "pol-cancel-err"
+                      : undefined
+                  }
+                  onChange={(e) => {
+                    setCancellationCutoffMinutes(e.target.value);
+                    clearFieldError("cancellationCutoffMinutes");
+                  }}
                 />
+                {fieldErrors.cancellationCutoffMinutes && (
+                  <p id="pol-cancel-err" className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.cancellationCutoffMinutes}
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="pol-mod">Reschedule Cutoff (minutes)</Label>
+                <Label htmlFor="pol-mod">
+                  Reschedule Cutoff (
+                  {PROVIDER_POLICY_LIMITS.modificationCutoffMinutes.min}–
+                  {PROVIDER_POLICY_LIMITS.modificationCutoffMinutes.max} minutes)
+                </Label>
                 <Input
                   id="pol-mod"
                   type="number"
-                  min={0}
+                  step={1}
+                  min={PROVIDER_POLICY_LIMITS.modificationCutoffMinutes.min}
+                  max={PROVIDER_POLICY_LIMITS.modificationCutoffMinutes.max}
                   value={modificationCutoffMinutes}
-                  onChange={(e) => setModificationCutoffMinutes(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.modificationCutoffMinutes)}
+                  aria-describedby={
+                    fieldErrors.modificationCutoffMinutes
+                      ? "pol-mod-err"
+                      : undefined
+                  }
+                  onChange={(e) => {
+                    setModificationCutoffMinutes(e.target.value);
+                    clearFieldError("modificationCutoffMinutes");
+                  }}
                 />
+                {fieldErrors.modificationCutoffMinutes && (
+                  <p id="pol-mod-err" className="text-xs text-red-600 dark:text-red-400">
+                    {fieldErrors.modificationCutoffMinutes}
+                  </p>
+                )}
               </div>
               <div className="sm:col-span-2">
                 <Button

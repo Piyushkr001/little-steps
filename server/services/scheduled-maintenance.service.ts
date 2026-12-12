@@ -14,6 +14,10 @@ import { recordAdminAuditLog } from "./audit.service";
 import { cleanupExpiredIdempotencyRecords } from "./booking-idempotency.service";
 import { cleanupExpiredBookingHolds } from "./capacity.service";
 import { processNotificationOutboxBatch } from "./notification-outbox.worker";
+import {
+  flushPendingSecurityAudits,
+  type SecurityAuditFlushResult,
+} from "./security-audit-reliability.service";
 
 const MAINTENANCE_TELEMETRY_KEY = "ops:scheduled_maintenance_telemetry";
 const MAINTENANCE_LEASE_KEY = "ops:scheduled_maintenance_lease";
@@ -57,6 +61,7 @@ export interface ScheduledMaintenanceRunResult {
   };
   expiredEmergencyRequestsCleaned: number;
   expiredIdempotencyRecordsCleaned: number;
+  securityAudits?: SecurityAuditFlushResult;
   telemetry: ScheduledMaintenanceTelemetry;
 }
 
@@ -398,6 +403,13 @@ export async function runScheduledMaintenanceCycle(params?: {
     };
     let expiredEmergCount = 0;
     let expiredIdempotencyRecordsCleaned = 0;
+    let securityAuditsResult: SecurityAuditFlushResult = {
+      attempted: 0,
+      delivered: 0,
+      skippedDuplicates: 0,
+      remainingPending: 0,
+      droppedAfterMaxAttempts: 0,
+    };
 
     try {
       const res = await processNotificationOutboxBatch({
@@ -463,6 +475,14 @@ export async function runScheduledMaintenanceCycle(params?: {
     } catch (err) {
       stepErrors.push(
         `idempotency: ${sanitizeErrorForServerLog(err).slice(0, 140)}`
+      );
+    }
+
+    try {
+      securityAuditsResult = await flushPendingSecurityAudits({ batchSize: 50 });
+    } catch (err) {
+      stepErrors.push(
+        `securityAudits: ${sanitizeErrorForServerLog(err).slice(0, 140)}`
       );
     }
 
@@ -539,6 +559,7 @@ export async function runScheduledMaintenanceCycle(params?: {
       },
       expiredEmergencyRequestsCleaned: expiredEmergCount,
       expiredIdempotencyRecordsCleaned,
+      securityAudits: securityAuditsResult,
       telemetry,
     };
   } catch (err) {

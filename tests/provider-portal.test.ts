@@ -18,6 +18,7 @@ import {
   centers,
   children,
   notifications,
+  platformSettings,
   providerOtpChallenges,
   providers,
   providerSessions,
@@ -72,14 +73,32 @@ import {
 } from "../server/services/availability.service";
 import {
   getProviderDashboard,
+  listProviderBookingsPaginated,
   setProviderDashboardAvailabilityHooksForTests,
   toScopedProviderActor,
 } from "../server/services/provider-portal.service";
 import {
   issueProviderOtpChallenge,
+  revokeProviderSession,
   setProviderAuthAuditHookForTests,
   verifyProviderOtpAndCreateSession,
 } from "../server/services/provider-auth.service";
+import {
+  flushPendingSecurityAudits,
+  getPendingSecurityAuditCount,
+  PENDING_SECURITY_AUDIT_QUEUE_KEY,
+  recordSecurityCriticalAuditWithRetry,
+  resetPendingSecurityAuditsForTests,
+} from "../server/services/security-audit-reliability.service";
+import {
+  classifyPickupDelegateState,
+  evaluateCheckoutSubmissionState,
+} from "../lib/provider/pickup-ux";
+import { validateProviderSettingsForm } from "../lib/provider/validation";
+import type {
+  ProviderAvailabilityPreviewResult,
+  ProviderBookingsPaginationMeta,
+} from "../lib/provider/types";
 import { isProviderActor } from "../server/security/operation-actor";
 import {
   createPhase3MemoryDb,
@@ -3153,6 +3172,600 @@ async function runProviderPortalSuite() {
       else process.env.TRUST_PROXY = origTrustProxy;
     }
 
+    // =========================================================================
+    // PA14: Provider Availability API Contract Consistency (Phase 4.3 Priority 1)
+    // =========================================================================
+    console.log("PA14. Provider Availability API Contract Consistency...");
+    const previewStart = new Date(bookingStart.getTime() + 7 * 24 * 3600_000);
+    const previewEnd = new Date(previewStart.getTime() + 2 * 3600_000);
+
+    // 1. Valid response contract on Centre A1
+    const availResA1 = await callProvider({
+      method: "GET",
+      path: `/centers/${centerAId}/availability-preview`,
+      query: {
+        startTime: previewStart.toISOString(),
+        endTime: previewEnd.toISOString(),
+        careType: "HOURLY",
+        ageGroup: "Toddlers",
+        childrenCount: "1",
+      },
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+    });
+    assert.equal(
+      availResA1.status,
+      200,
+      `Expected 200 availability preview, got ${availResA1.status}: ${JSON.stringify(availResA1.body)}`
+    );
+    const previewDataA1 = availResA1.body.data as ProviderAvailabilityPreviewResult;
+    assert.equal(previewDataA1.centerId, centerAId);
+    assert.equal(typeof previewDataA1.centerCapacity.approvedCapacity, "number");
+    assert.equal(typeof previewDataA1.centerCapacity.effectiveCapacity, "number");
+    assert.equal(typeof previewDataA1.centerCapacity.peakAllocated, "number");
+    assert.equal(typeof previewDataA1.centerCapacity.remainingCapacity, "number");
+    assert.equal(typeof previewDataA1.ageGroupCapacity.peakAllocated, "number");
+    assert.equal(typeof previewDataA1.ageGroupCapacity.remainingCapacity, "number");
+    assert.ok(
+      previewDataA1.ageGroupCapacity.maxCapacity === null ||
+        typeof previewDataA1.ageGroupCapacity.maxCapacity === "number"
+    );
+    assert.equal(typeof previewDataA1.staffingCoverage.sufficient, "boolean");
+    assert.equal(
+      typeof previewDataA1.staffingCoverage.eligibleCaregiversOnDuty,
+      "number"
+    );
+    assert.equal(
+      typeof previewDataA1.staffingCoverage.requiredCaregivers,
+      "number"
+    );
+    assert.equal(
+      typeof previewDataA1.staffingCoverage.remainingSupervisionSlots,
+      "number"
+    );
+    assert.equal(previewDataA1.transactionalRevalidationRequired, true);
+    assert.ok(Array.isArray(previewDataA1.unavailabilityReasons));
+    assert.ok(Array.isArray(previewDataA1.configurationWarnings));
+    // Verify legacy mismatched client field names are absent
+    assert.equal(
+      (previewDataA1.centerCapacity as Record<string, unknown>).allocatedCapacity,
+      undefined
+    );
+    assert.equal(
+      (previewDataA1.ageGroupCapacity as Record<string, unknown>).maxChildren,
+      undefined
+    );
+    assert.equal(
+      (previewDataA1.staffingCoverage as Record<string, unknown>).requiredStaff,
+      undefined
+    );
+    assert.equal(
+      (previewDataA1.staffingCoverage as Record<string, unknown>)
+        .availableVerifiedStaff,
+      undefined
+    );
+
+    // 2. Staffing shortage contract on Centre A2 (0 shifts)
+    const availResA2 = await callProvider({
+      method: "GET",
+      path: `/centers/${centerA2Id}/availability-preview`,
+      query: {
+        startTime: previewStart.toISOString(),
+        endTime: previewEnd.toISOString(),
+        careType: "HOURLY",
+        ageGroup: "Toddlers",
+      },
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+    });
+    assert.equal(availResA2.status, 200);
+    const previewDataA2 = availResA2.body.data as ProviderAvailabilityPreviewResult;
+    assert.equal(previewDataA2.available, false);
+    assert.equal(previewDataA2.staffingCoverage.sufficient, false);
+    assert.equal(previewDataA2.staffingCoverage.eligibleCaregiversOnDuty, 0);
+    assert.ok(previewDataA2.staffingCoverage.requiredCaregivers >= 1);
+
+    // 3. Unknown ageGroup -> ageGroupCapacity.maxCapacity === null, available === false
+    const availUnknownAge = await callProvider({
+      method: "GET",
+      path: `/centers/${centerAId}/availability-preview`,
+      query: {
+        startTime: previewStart.toISOString(),
+        endTime: previewEnd.toISOString(),
+        careType: "HOURLY",
+        ageGroup: "NonExistentBand",
+      },
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+    });
+    assert.equal(availUnknownAge.status, 200);
+    const previewUnknown = availUnknownAge.body
+      .data as ProviderAvailabilityPreviewResult;
+    assert.equal(previewUnknown.available, false);
+    assert.equal(previewUnknown.ageGroupCapacity.maxCapacity, null);
+    assert.ok(previewUnknown.unavailabilityReasons.length > 0);
+
+    // =========================================================================
+    // PA15: SQL Booking Search & Pagination Before LIMIT/OFFSET (Phase 4.3 Priority 2)
+    // =========================================================================
+    console.log("PA15. SQL-Level Booking Search, Date Filters & Deterministic Pagination...");
+    const deepOldStart = new Date("2020-01-15T09:00:00Z");
+    const deepOldEnd = new Date("2020-01-15T11:00:00Z");
+    const deepNeedleId = crypto.randomUUID();
+    const otherProvNeedleId = crypto.randomUUID();
+    await mem.db.insert(bookings).values([
+      {
+        id: deepNeedleId,
+        bookingReference: "LS-NEEDLE-P43-DEEP",
+        parentId: parentUserId,
+        childId: childAId,
+        centerId: centerAId,
+        providerId: providerAId,
+        careType: "HOURLY",
+        ageGroup: "Toddlers",
+        status: "COMPLETED",
+        paymentStatus: "PAID",
+        startTime: deepOldStart,
+        endTime: deepOldEnd,
+        totalAmount: "45.00",
+        currency: "USD",
+        notes: "Special peanut-free meal needle",
+      },
+      {
+        id: otherProvNeedleId,
+        bookingReference: "LS-NEEDLE-P43-OTHER",
+        parentId: parentUserId,
+        childId: childBId,
+        centerId: centerBId,
+        providerId: providerBId,
+        careType: "HOURLY",
+        ageGroup: "Toddlers",
+        status: "COMPLETED",
+        paymentStatus: "PAID",
+        startTime: deepOldStart,
+        endTime: deepOldEnd,
+        totalAmount: "45.00",
+        currency: "USD",
+      },
+    ]);
+
+    // Deep match beyond row 120 MUST be found even when limit=5!
+    const deepSearchRes = await callProvider({
+      method: "GET",
+      path: "/bookings",
+      query: { search: "NEEDLE-P43", limit: "5", page: "1" },
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+    });
+    assert.equal(deepSearchRes.status, 200);
+    const deepSearchItems = deepSearchRes.body.data as Array<{
+      id: string;
+      bookingReference: string;
+    }>;
+    const deepSearchMeta = deepSearchRes.body
+      .meta as ProviderBookingsPaginationMeta;
+    assert.equal(
+      deepSearchItems.length,
+      1,
+      "SQL search must find Provider A's match beyond page 1 and exclude Provider B's match"
+    );
+    assert.equal(deepSearchItems[0]!.id, deepNeedleId);
+    assert.equal(deepSearchMeta.total, 1);
+    assert.equal(deepSearchMeta.page, 1);
+    assert.equal(deepSearchMeta.hasMore, false);
+
+    // No matches returns empty array + total: 0
+    const emptySearchRes = await callProvider({
+      method: "GET",
+      path: "/bookings",
+      query: { search: "ZZZ-NO-MATCH-9999", limit: "10" },
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+    });
+    assert.equal(emptySearchRes.status, 200);
+    assert.equal((emptySearchRes.body.data as unknown[]).length, 0);
+    assert.equal(
+      (emptySearchRes.body.meta as ProviderBookingsPaginationMeta).total,
+      0
+    );
+
+    // Date filter + status + centre filter combined
+    const combinedFilterRes = await callProvider({
+      method: "GET",
+      path: "/bookings",
+      query: {
+        centerId: centerAId,
+        status: "COMPLETED",
+        from: "2020-01-01T00:00:00Z",
+        to: "2020-02-01T00:00:00Z",
+        search: "peanut-free",
+        limit: "10",
+      },
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+    });
+    assert.equal(combinedFilterRes.status, 200);
+    assert.equal(
+      (combinedFilterRes.body.data as Array<{ id: string }>).length,
+      1
+    );
+    assert.equal(
+      (combinedFilterRes.body.data as Array<{ id: string }>)[0]!.id,
+      deepNeedleId
+    );
+
+    // Stable multi-page pagination ordering (disjoint pages, non-increasing startTime)
+    const pg1 = await listProviderBookingsPaginated(provADashSession, {
+      limit: 10,
+      page: 1,
+    });
+    const pg2 = await listProviderBookingsPaginated(provADashSession, {
+      limit: 10,
+      page: 2,
+    });
+    assert.equal(pg1.items.length, 10);
+    assert.equal(pg2.items.length, 10);
+    assert.ok(pg1.pagination.total >= 120);
+    assert.equal(pg1.pagination.total, pg2.pagination.total);
+    const pg1Ids = new Set(pg1.items.map((b) => b.id));
+    for (const b of pg2.items) {
+      assert.equal(
+        pg1Ids.has(b.id),
+        false,
+        "Page 2 must not overlap with Page 1"
+      );
+    }
+    const lastPg1Ms = new Date(pg1.items[pg1.items.length - 1]!.startTime).getTime();
+    const firstPg2Ms = new Date(pg2.items[0]!.startTime).getTime();
+    assert.ok(
+      lastPg1Ms >= firstPg2Ms,
+      "Deterministic descending startTime ordering must hold across pages"
+    );
+
+    // Invalid pagination & date filters rejected with 400
+    for (const badQuery of [
+      { limit: "0" },
+      { limit: "101" },
+      { page: "0" },
+      { page: "1", offset: "10" },
+      { from: "2027-06-10T00:00:00Z", to: "2027-06-09T00:00:00Z" },
+    ]) {
+      const badRes = await callProvider({
+        method: "GET",
+        path: "/bookings",
+        query: badQuery,
+        headers: { host: "localhost:3000" },
+        cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+      });
+      assert.equal(
+        badRes.status,
+        400,
+        `Invalid bookings query ${JSON.stringify(badQuery)} must return 400`
+      );
+    }
+
+    // =========================================================================
+    // PA16: Authorized Pickup UX Safety & Retry State Machine (Phase 4.3 Priority 3)
+    // =========================================================================
+    console.log("PA16. Authorized Pickup UX Safety States & Retry Verification...");
+    const samplePickups = [
+      {
+        id: "del-active",
+        pickupPersonName: "Elena Grandmother",
+        relationship: "Grandmother",
+        verificationMethod: "GOVERNMENT_ID",
+        authorizationStatus: "ACTIVE",
+        effectiveStatus: "ACTIVE",
+        hasGuardianPin: false,
+        maskedContactPhone: "***-1111",
+      },
+      {
+        id: "del-pending",
+        pickupPersonName: "Unverified Uncle",
+        relationship: "Uncle",
+        verificationMethod: "GOVERNMENT_ID",
+        authorizationStatus: "PENDING_GUARDIAN",
+        effectiveStatus: "PENDING_GUARDIAN",
+        hasGuardianPin: false,
+        maskedContactPhone: null,
+      },
+      {
+        id: "del-revoked",
+        pickupPersonName: "Revoked Aunt",
+        relationship: "Aunt",
+        verificationMethod: "GOVERNMENT_ID",
+        authorizationStatus: "REVOKED",
+        effectiveStatus: "REVOKED",
+        hasGuardianPin: false,
+        maskedContactPhone: null,
+      },
+      {
+        id: "del-expired",
+        pickupPersonName: "Expired Neighbor",
+        relationship: "Neighbor",
+        verificationMethod: "GOVERNMENT_ID",
+        authorizationStatus: "ACTIVE",
+        effectiveStatus: "EXPIRED",
+        hasGuardianPin: false,
+        maskedContactPhone: null,
+      },
+    ];
+    assert.equal(classifyPickupDelegateState(samplePickups[0]!).state, "VERIFIED");
+    assert.equal(classifyPickupDelegateState(samplePickups[1]!).state, "UNVERIFIED");
+    assert.equal(classifyPickupDelegateState(samplePickups[2]!).state, "REVOKED");
+    assert.equal(classifyPickupDelegateState(samplePickups[3]!).state, "EXPIRED");
+
+    // Loading state blocks checkout submission
+    assert.equal(
+      evaluateCheckoutSubmissionState({
+        pickupLookupState: "loading",
+        pickupLoadError: null,
+        pickupMethod: "GOVERNMENT_ID",
+        selectedPickupId: "",
+        authorizedPickups: [],
+        guardianName: "Maya Parent",
+        guardianRelationship: "Parent",
+        registeredParentName: "Maya Parent",
+        guardianPin: "",
+      }).canSubmit,
+      false
+    );
+
+    // Lookup error blocks delegate-dependent methods & non-parent release
+    const errDelegateState = evaluateCheckoutSubmissionState({
+      pickupLookupState: "error",
+      pickupLoadError: "Network timeout",
+      pickupMethod: "AUTHORIZED_PICKUP_LIST",
+      selectedPickupId: "",
+      authorizedPickups: [],
+      guardianName: "Elena Grandmother",
+      guardianRelationship: "Grandmother",
+      registeredParentName: "Maya Parent",
+      guardianPin: "",
+    });
+    assert.equal(errDelegateState.canSubmit, false);
+    assert.equal(errDelegateState.delegateBlocked, true);
+    assert.ok(errDelegateState.blockingMessage);
+
+    // Lookup error STILL preserves direct registered-parent GOVERNMENT_ID path
+    const errParentState = evaluateCheckoutSubmissionState({
+      pickupLookupState: "error",
+      pickupLoadError: "Network timeout",
+      pickupMethod: "GOVERNMENT_ID",
+      selectedPickupId: "",
+      authorizedPickups: [],
+      guardianName: "Maya Parent",
+      guardianRelationship: "Parent",
+      registeredParentName: "Maya Parent",
+      guardianPin: "",
+    });
+    assert.equal(errParentState.canSubmit, true);
+    assert.equal(errParentState.parentFallbackOnly, true);
+
+    // Retry succeeds -> ACTIVE delegate allowed, REVOKED/EXPIRED/PENDING blocked
+    assert.equal(
+      evaluateCheckoutSubmissionState({
+        pickupLookupState: "loaded",
+        pickupLoadError: null,
+        pickupMethod: "AUTHORIZED_PICKUP_LIST",
+        selectedPickupId: "del-active",
+        authorizedPickups: samplePickups,
+        guardianName: "Elena Grandmother",
+        guardianRelationship: "Grandmother",
+        registeredParentName: "Maya Parent",
+        guardianPin: "",
+      }).canSubmit,
+      true
+    );
+    for (const blockedId of ["del-pending", "del-revoked", "del-expired"]) {
+      assert.equal(
+        evaluateCheckoutSubmissionState({
+          pickupLookupState: "loaded",
+          pickupLoadError: null,
+          pickupMethod: "AUTHORIZED_PICKUP_LIST",
+          selectedPickupId: blockedId,
+          authorizedPickups: samplePickups,
+          guardianName: "Delegate",
+          guardianRelationship: "Relative",
+          registeredParentName: "Maya Parent",
+          guardianPin: "",
+        }).canSubmit,
+        false,
+        `Delegate ${blockedId} must be blocked from checkout submission`
+      );
+    }
+
+    // =========================================================================
+    // PA17: Durable Security Audit Retry Queue & Deduplication (Phase 4.3 Priority 4)
+    // =========================================================================
+    console.log("PA17. Bounded Durable Security Audit Retry & Deduplication...");
+    resetPendingSecurityAuditsForTests();
+    // Clear any prior pending queue rows from PA12 before testing clean retry lifecycle
+    const settingsTbl = mem.tables.get(platformSettings)!;
+    for (let i = settingsTbl.length - 1; i >= 0; i--) {
+      if (settingsTbl[i]!.settingKey === PENDING_SECURITY_AUDIT_QUEUE_KEY) {
+        settingsTbl.splice(i, 1);
+      }
+    }
+
+    const testDedupeKey = `p43-audit-retry-${crypto.randomUUID()}`;
+    const queuedRes = await recordSecurityCriticalAuditWithRetry({
+      input: {
+        adminUserId: providerAUserId,
+        adminEmail: "alice@sunrisedaycare.test",
+        action: "PROVIDER_LOGOUT",
+        entityType: "PROVIDER_AUTH",
+        entityId: providerAId,
+        summary: "Durable audit retry test for provider logout",
+        outcome: "SUCCESS",
+        newState: {
+          actorType: "PROVIDER",
+          actorRole: "PROVIDER",
+          providerId: providerAId,
+          otpCode: "999999", // MUST be stripped by sanitizer before queueing!
+        },
+      },
+      contextLabel: "p43_retry_test",
+      dedupeKey: testDedupeKey,
+      logger: async () => {
+        throw new Error("Transient audit DB lock timeout");
+      },
+    });
+    assert.equal(queuedRes.delivered, false);
+    assert.equal(queuedRes.queuedForRetry, true);
+    assert.equal(queuedRes.queueBackend, "database");
+    assert.equal(await getPendingSecurityAuditCount(), 1);
+
+    // Ensure sensitive OTP key was stripped BEFORE queuing to platform_settings
+    const persistedQueueRow = settingsTbl.find(
+      (s) => s.settingKey === PENDING_SECURITY_AUDIT_QUEUE_KEY
+    );
+    assert.ok(persistedQueueRow);
+    assert.equal(
+      JSON.stringify(persistedQueueRow.settingValue).includes("999999"),
+      false,
+      "Queued retry entries must NEVER persist plaintext OTPs or secrets"
+    );
+
+    // Flush recovers queued audit into admin_audit_logs cleanly
+    const flush1 = await flushPendingSecurityAudits();
+    assert.equal(flush1.delivered, 1);
+    assert.equal(flush1.remainingPending, 0);
+    const deliveredRows = mem.tables
+      .get(adminAuditLogs)!
+      .filter(
+        (r) =>
+          (r.newState as Record<string, unknown> | null)?.auditDedupeKey ===
+          testDedupeKey
+      );
+    assert.equal(deliveredRows.length, 1);
+
+    // Re-queueing same dedupeKey and flushing MUST skip duplicate (never insert 2nd row!)
+    await recordSecurityCriticalAuditWithRetry({
+      input: {
+        adminUserId: providerAUserId,
+        adminEmail: "alice@sunrisedaycare.test",
+        action: "PROVIDER_LOGOUT",
+        entityType: "PROVIDER_AUTH",
+        entityId: providerAId,
+        summary: "Duplicate retry attempt",
+        outcome: "SUCCESS",
+        newState: { providerId: providerAId },
+      },
+      contextLabel: "p43_dedupe_test",
+      dedupeKey: testDedupeKey,
+      logger: async () => {
+        throw new Error("Simulated retry enqueue");
+      },
+    });
+    const flushDup = await flushPendingSecurityAudits();
+    assert.equal(flushDup.skippedDuplicates, 1);
+    assert.equal(flushDup.delivered, 0);
+    assert.equal(flushDup.remainingPending, 0);
+
+    // Session revocation audit event works cleanly
+    await revokeProviderSession({
+      rawSessionToken: provAFresh.sessionCookie,
+      reason: "PA17_AUDIT_CHECK",
+    });
+    const logoutAuditExists = mem.tables
+      .get(adminAuditLogs)!
+      .some((r) => r.action === "PROVIDER_LOGOUT");
+    assert.equal(logoutAuditExists, true);
+
+    // Re-login Provider A for PA18 API check
+    resetAllRateLimitsForTests();
+    for (const c of mem.tables.get(providerOtpChallenges)!) {
+      if (c.userId === providerAUserId) c.invalidatedAt = new Date();
+    }
+    const provA18 = await loginApprovedProvider(
+      "alice@sunrisedaycare.test",
+      capturedOtps,
+      "10.10.0.95"
+    );
+
+    // =========================================================================
+    // PA18: Provider Settings Strict Validation (Phase 4.3 Priority 5)
+    // =========================================================================
+    console.log("PA18. Provider Settings Explicit Validation (Zero Silent Default Overwrites)...");
+    // Valid 0-minute cutoffs preserved as 0 (never silently replaced with 120!)
+    const validZeroForm = validateProviderSettingsForm({
+      currency: "usd",
+      hourlyRate: "25.50",
+      fullDayRate: "150",
+      overnightRate: "210.00",
+      holdDurationMinutes: "15",
+      cancellationCutoffMinutes: "0",
+      modificationCutoffMinutes: "0",
+      staffingAssignmentMode: "ROSTER_RATIO_WITH_OPTIONAL_NAMED",
+    });
+    assert.equal(validZeroForm.ok, true);
+    if (validZeroForm.ok) {
+      assert.equal(validZeroForm.payload.currency, "USD");
+      assert.equal(validZeroForm.payload.cancellationCutoffMinutes, 0);
+      assert.equal(validZeroForm.payload.modificationCutoffMinutes, 0);
+    }
+
+    // Invalid cutoffs, empty values, negative/fractional/out-of-range values MUST fail with fieldErrors
+    const invalidSettings = validateProviderSettingsForm({
+      currency: "US",
+      hourlyRate: "-5",
+      fullDayRate: "12.345",
+      overnightRate: "abc",
+      holdDurationMinutes: "0",
+      cancellationCutoffMinutes: "-15",
+      modificationCutoffMinutes: "999999",
+      staffingAssignmentMode: "UNSUPPORTED_MODE",
+    });
+    assert.equal(invalidSettings.ok, false);
+    if (!invalidSettings.ok) {
+      assert.ok(invalidSettings.fieldErrors.currency);
+      assert.ok(invalidSettings.fieldErrors.hourlyRate);
+      assert.ok(invalidSettings.fieldErrors.fullDayRate);
+      assert.ok(invalidSettings.fieldErrors.overnightRate);
+      assert.ok(invalidSettings.fieldErrors.holdDurationMinutes);
+      assert.ok(invalidSettings.fieldErrors.cancellationCutoffMinutes);
+      assert.ok(invalidSettings.fieldErrors.modificationCutoffMinutes);
+      assert.ok(invalidSettings.fieldErrors.staffingAssignmentMode);
+    }
+
+    // Fractional & empty cutoffs MUST be rejected, never silently replaced with 120
+    const emptyAndFractional = validateProviderSettingsForm({
+      currency: "USD",
+      hourlyRate: "25.00",
+      fullDayRate: "150.00",
+      overnightRate: "210.00",
+      holdDurationMinutes: "15.5",
+      cancellationCutoffMinutes: "",
+      modificationCutoffMinutes: "30.2",
+      staffingAssignmentMode: "NAMED_SHIFT_REQUIRED",
+    });
+    assert.equal(emptyAndFractional.ok, false);
+    if (!emptyAndFractional.ok) {
+      assert.ok(emptyAndFractional.fieldErrors.holdDurationMinutes);
+      assert.ok(emptyAndFractional.fieldErrors.cancellationCutoffMinutes);
+      assert.ok(emptyAndFractional.fieldErrors.modificationCutoffMinutes);
+    }
+
+    // Backend PUT /centers/:id/booking-policy rejects invalid ranges with 400
+    const badPolicyApiRes = await callProvider({
+      method: "PUT",
+      path: `/centers/${centerAId}/booking-policy`,
+      headers: providerHeaders(provA18.csrfCookie),
+      cookies: providerCookies(provA18.sessionCookie, provA18.csrfCookie),
+      body: {
+        currency: "USD",
+        hourlyRate: "25.00",
+        fullDayRate: "150.00",
+        overnightRate: "210.00",
+        holdDurationMinutes: 500,
+        cancellationCutoffMinutes: -10,
+        modificationCutoffMinutes: 120,
+        staffingAssignmentMode: "ROSTER_RATIO_WITH_OPTIONAL_NAMED",
+      },
+    });
+    assert.equal(badPolicyApiRes.status, 400);
+
     console.log("  ✓ PA6 Private-storage .gitignore & repo hygiene guard verified");
     console.log("  ✓ PA7 OperationActor true PROVIDER role & 7 admin-only privilege blocks verified");
     console.log("  ✓ PA8 Concurrent OTP bursts (5x), concurrent verify & SMTP rollback verified");
@@ -3161,10 +3774,16 @@ async function runProviderPortalSuite() {
     console.log("  ✓ PA11 Explicit availability ERROR/SETUP_INCOMPLETE/UNAVAILABLE diagnostics & multi-centre isolation verified");
     console.log("  ✓ PA12 OTP delivery & audit fault isolation (post-SMTP audit failure, dual failure, durable lockout, zero OTP log leaks) verified");
     console.log("  ✓ PA13 Cross-provider document isolation, admin portal denial & proxy client IP handling verified");
+    console.log("  ✓ PA14 Provider availability preview API contract fields verified (peakAllocated, maxCapacity, requiredCaregivers, eligibleCaregiversOnDuty)");
+    console.log("  ✓ PA15 SQL-level booking search beyond page 1, date/status filters, deterministic pagination & cross-provider isolation verified");
+    console.log("  ✓ PA16 Authorized pickup UX loading/error/retry/revoked/expired/parent-fallback states verified");
+    console.log("  ✓ PA17 Bounded durable security audit retry queue, secret redaction & dedupe-key duplicate prevention verified");
+    console.log("  ✓ PA18 Provider Settings strict field-level validation (zero silent default overwrites) & backend 400 rejection verified");
     console.log("==================================================================");
-    console.log("ALL PHASE 4 / 4.1 / 4.2 PROVIDER PORTAL TESTS PASSED.");
+    console.log("ALL PHASE 4 / 4.1 / 4.2 / 4.3 PROVIDER PORTAL TESTS PASSED.");
     console.log("==================================================================");
   } finally {
+    resetPendingSecurityAuditsForTests();
     setProviderDashboardAvailabilityHooksForTests(null);
     setProviderAuthAuditHookForTests(null);
     setProviderOtpMailInterceptorForTests(null);

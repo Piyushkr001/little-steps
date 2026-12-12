@@ -28,6 +28,7 @@ import {
   recordAdminAuditLog,
   type RecordAdminAuditInput,
 } from "./audit.service";
+import { recordSecurityCriticalAuditWithRetry } from "./security-audit-reliability.service";
 
 export type ProviderAuthAuditLogger = (
   input: RecordAdminAuditInput,
@@ -56,23 +57,20 @@ export function setProviderAuthAuditHookForTests(
 async function safeRecordProviderAuthAudit(
   input: RecordAdminAuditInput,
   contextLabel: string,
-  executor: DbClientOrTx = db
+  executor: DbClientOrTx = db,
+  dedupeKey?: string
 ): Promise<boolean> {
   const logger: ProviderAuthAuditLogger =
     (process.env.NODE_ENV !== "production" && testProviderAuthAuditHook) ||
     recordAdminAuditLog;
-  try {
-    await logger(input, executor);
-    return true;
-  } catch (err) {
-    console.error("[ProviderAuth] Noncritical audit write failed", {
-      context: contextLabel,
-      action: input.action,
-      entityId: input.entityId ?? null,
-      error: sanitizeErrorForServerLog(err),
-    });
-    return false;
-  }
+  const result = await recordSecurityCriticalAuditWithRetry({
+    input,
+    contextLabel,
+    dedupeKey,
+    logger,
+    executor,
+  });
+  return result.delivered;
 }
 
 export class ProviderAuthError extends Error {
@@ -382,7 +380,9 @@ export async function issueProviderOtpChallenge(params: {
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
       },
-      "otp_delivery_failed"
+      "otp_delivery_failed",
+      db,
+      `provider-otp-delivery-failed:${issuedTx.challengeId}`
     );
 
     throw mailErr;
@@ -408,7 +408,9 @@ export async function issueProviderOtpChallenge(params: {
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     },
-    params.isResend ? "otp_resent" : "otp_issued"
+    params.isResend ? "otp_resent" : "otp_issued",
+    db,
+    `provider-otp-issued:${issuedTx.challengeId}`
   );
 
   return {
@@ -544,6 +546,7 @@ export async function verifyProviderOtpAndCreateSession(params: {
 
       return {
         ok: false as const,
+        auditDedupeKey: `provider-otp-verify-failed:${challenge.id}:attempt-${nextAttempts}`,
         auditInput: {
           adminUserId: user.id,
           adminEmail: user.email,
@@ -644,7 +647,9 @@ export async function verifyProviderOtpAndCreateSession(params: {
     if ("auditInput" in txOutcome && txOutcome.auditInput) {
       await safeRecordProviderAuthAudit(
         txOutcome.auditInput,
-        "otp_verification_failed"
+        "otp_verification_failed",
+        db,
+        "auditDedupeKey" in txOutcome ? txOutcome.auditDedupeKey : undefined
       );
     }
     throw txOutcome.error;
@@ -668,7 +673,9 @@ export async function verifyProviderOtpAndCreateSession(params: {
       ipAddress: params.ipAddress,
       userAgent: params.userAgent,
     },
-    "login_succeeded"
+    "login_succeeded",
+    db,
+    `provider-login:${txOutcome.session.id}`
   );
 
   const authenticatedProvider: AuthenticatedProvider = {
@@ -1058,11 +1065,14 @@ export async function revokeProviderSession(params: {
           actorType: "PROVIDER",
           actorRole: "PROVIDER",
           providerId: revoked.providerId,
+          sessionId: revoked.id,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
       },
-      "logout"
+      "logout",
+      db,
+      `provider-logout:${revoked.id}`
     );
   }
 }

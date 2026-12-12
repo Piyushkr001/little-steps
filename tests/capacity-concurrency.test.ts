@@ -30,6 +30,7 @@ import {
   emergencyPickupApprovalRequests,
   guardianVerificationOutbox,
   notifications,
+  platformSettings,
   providerOtpChallenges,
   providers,
   providerSessions,
@@ -47,8 +48,15 @@ import {
 } from "../server/services/provider-auth.service";
 import {
   getProviderDashboard,
+  listProviderBookingsPaginated,
+  previewProviderCenterAvailability,
   setProviderDashboardAvailabilityHooksForTests,
 } from "../server/services/provider-portal.service";
+import {
+  flushPendingSecurityAudits,
+  PENDING_SECURITY_AUDIT_QUEUE_KEY,
+  resetPendingSecurityAuditsForTests,
+} from "../server/services/security-audit-reliability.service";
 import { dispatchProviderApiRequest } from "../server/provider-dispatcher";
 import {
   PROVIDER_CSRF_COOKIE_NAME,
@@ -1913,10 +1921,129 @@ async function runCapacityConcurrencyPgSuite() {
     );
     setProviderDashboardAvailabilityHooksForTests(null);
 
+    // =========================================================================
+    // PG-R. Real PostgreSQL Phase 4.3 — SQL Deep Booking Search/Pagination,
+    //       Availability Preview Contract & Durable Security Audit Retry Flush
+    // =========================================================================
+    console.log(
+      "PG-R. Real PostgreSQL Deep SQL Booking Search/Pagination, Availability Contract & Durable Security Audit Flush..."
+    );
+    const pgRAuthProvider = {
+      userId: ownerUser!.id,
+      email: ownerUser!.email,
+      name: ownerUser!.name,
+      phone: ownerUser!.phone,
+      status: ownerUser!.status,
+      providerId: provider!.id,
+      organizationName: provider!.organizationName,
+      registrationNumber: provider!.registrationNumber,
+      verificationStatus: provider!.verificationStatus,
+      subscriptionTier: provider!.subscriptionTier,
+      subscriptionActive: provider!.subscriptionActive,
+      isPublished: provider!.isPublished,
+      sessionId: crypto.randomUUID(),
+      csrfToken: "pg-r-csrf",
+      lastLoginAt: null,
+      sessionExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    };
+
+    // 1. Durable security audit flush drains PG-Q's queued events into real admin_audit_logs with zero duplicates
+    const pgFlush1 = await flushPendingSecurityAudits({ batchSize: 50 });
+    assert.ok(
+      pgFlush1.delivered >= 1,
+      `Expected PG-Q's failed security audits to flush durably into real PostgreSQL, got ${JSON.stringify(pgFlush1)}`
+    );
+    assert.equal(pgFlush1.remainingPending, 0);
+    const pgFlush2 = await flushPendingSecurityAudits({ batchSize: 50 });
+    assert.equal(pgFlush2.attempted, 0);
+    assert.equal(pgFlush2.delivered, 0);
+
+    // 2. Seed 12 older synthetic bookings + 1 deepest needle booking on real PostgreSQL
+    const deepPgRef = `PG43-DEEP-${runTag}`;
+    const pgRBulkRows = Array.from({ length: 12 }, (_, idx) => ({
+      bookingReference: `PG43-BULK-${runTag}-${idx}`,
+      parentId: parentA!.id,
+      childId: childA!.id,
+      centerId: center!.id,
+      providerId: provider!.id,
+      careType: "HOURLY" as const,
+      ageGroup: "Infant",
+      status: "COMPLETED" as const,
+      paymentStatus: "PAID" as const,
+      startTime: new Date(`2022-05-${String(20 - idx).padStart(2, "0")}T10:00:00Z`),
+      endTime: new Date(`2022-05-${String(20 - idx).padStart(2, "0")}T12:00:00Z`),
+      totalAmount: "40.00",
+      currency: "USD",
+    }));
+    pgRBulkRows.push({
+      bookingReference: deepPgRef,
+      parentId: parentA!.id,
+      childId: childA!.id,
+      centerId: center!.id,
+      providerId: provider!.id,
+      careType: "HOURLY" as const,
+      ageGroup: "Infant",
+      status: "COMPLETED" as const,
+      paymentStatus: "PAID" as const,
+      startTime: new Date("2021-01-10T10:00:00Z"),
+      endTime: new Date("2021-01-10T12:00:00Z"),
+      totalAmount: "40.00",
+      currency: "USD",
+    });
+    await db.insert(bookings).values(pgRBulkRows);
+
+    // Search with limit=3 MUST find the deepest oldest row in SQL before LIMIT/OFFSET!
+    const pgDeepRes = await listProviderBookingsPaginated(pgRAuthProvider, {
+      search: deepPgRef,
+      limit: 3,
+      page: 1,
+    });
+    assert.equal(pgDeepRes.items.length, 1);
+    assert.equal(pgDeepRes.items[0]!.bookingReference, deepPgRef);
+    assert.equal(pgDeepRes.pagination.total, 1);
+    assert.equal(pgDeepRes.pagination.hasMore, false);
+
+    // Deterministic pagination across pages 1 and 2 on real PostgreSQL
+    const pgPage1 = await listProviderBookingsPaginated(pgRAuthProvider, {
+      limit: 5,
+      page: 1,
+    });
+    const pgPage2 = await listProviderBookingsPaginated(pgRAuthProvider, {
+      limit: 5,
+      page: 2,
+    });
+    assert.equal(pgPage1.items.length, 5);
+    assert.equal(pgPage2.items.length, 5);
+    assert.equal(pgPage1.pagination.total, pgPage2.pagination.total);
+    const pgPage1Ids = new Set(pgPage1.items.map((b) => b.id));
+    for (const b of pgPage2.items) {
+      assert.equal(pgPage1Ids.has(b.id), false);
+    }
+
+    // 3. Availability Preview API contract verified directly on real PostgreSQL
+    const pgPreview = await previewProviderCenterAvailability(pgRAuthProvider, {
+      centerId: center!.id,
+      startTime: t(19, 9),
+      endTime: t(19, 11),
+      careType: "HOURLY",
+      ageGroup: "Infant",
+      childrenCount: 1,
+      now: t(19, 8),
+    });
+    assert.equal(typeof pgPreview.centerCapacity.peakAllocated, "number");
+    assert.equal(typeof pgPreview.ageGroupCapacity.peakAllocated, "number");
+    assert.equal(typeof pgPreview.staffingCoverage.requiredCaregivers, "number");
+    assert.equal(
+      typeof pgPreview.staffingCoverage.eligibleCaregiversOnDuty,
+      "number"
+    );
+    assert.equal(pgPreview.transactionalRevalidationRequired, true);
+
     console.log("==================================================================");
-    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2, 4, 4.1 & 4.2 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
+    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2, 4, 4.1, 4.2 & 4.3 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
     console.log("==================================================================");
   } finally {
+    resetPendingSecurityAuditsForTests();
     setProviderDashboardAvailabilityHooksForTests(null);
     setProviderAuthAuditHookForTests(null);
     setOutboxEmailInterceptorForTests(null);
@@ -2017,6 +2144,11 @@ async function runCapacityConcurrencyPgSuite() {
       );
       await safeExec(() => db.delete(users).where(eq(users.id, uid)));
     }
+    await safeExec(() =>
+      db
+        .delete(platformSettings)
+        .where(eq(platformSettings.settingKey, PENDING_SECURITY_AUDIT_QUEUE_KEY))
+    );
     if (origNodeEnv === undefined) {
       delete mutableEnv.NODE_ENV;
     } else {

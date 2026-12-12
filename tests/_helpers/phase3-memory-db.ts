@@ -186,6 +186,31 @@ function evalClause(
     if (row[k] === null || row[k] === undefined) return false;
     return toNum(row[k]) < toNum(params[Number(ltM[2]) - 1]);
   }
+  const likeM = expr.match(/^"[^"]+"\."([^"]+)"\s+(i?like)\s+\$(\d+)$/i);
+  if (likeM) {
+    const k = colMap.get(likeM[1]!) ?? likeM[1]!;
+    const rawVal = row[k];
+    if (typeof rawVal !== "string") return false;
+    const rawPat = String(params[Number(likeM[3]) - 1] ?? "");
+    const caseInsensitive = likeM[2]!.toLowerCase() === "ilike";
+    // Convert SQL LIKE pattern (with backslash escape) to RegExp
+    let regexSrc = "^";
+    for (let i = 0; i < rawPat.length; i++) {
+      const ch = rawPat[i]!;
+      if (ch === "\\" && i + 1 < rawPat.length) {
+        i++;
+        regexSrc += rawPat[i]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      } else if (ch === "%") {
+        regexSrc += "[\\s\\S]*";
+      } else if (ch === "_") {
+        regexSrc += "[\\s\\S]";
+      } else {
+        regexSrc += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      }
+    }
+    regexSrc += "$";
+    return new RegExp(regexSrc, caseInsensitive ? "i" : "").test(rawVal);
+  }
   const inM = expr.match(/^"[^"]+"\."([^"]+)"\s+in\s+\(([^)]+)\)$/i);
   if (inM) {
     const k = colMap.get(inM[1]!) ?? inM[1]!;
@@ -317,6 +342,8 @@ export function createPhase3MemoryDb() {
         from(table: object) {
           let whereCond: unknown = null;
           let maxRows: number | null = null;
+          let skipRows = 0;
+          let orderSpecs: Array<{ col: string; dir: "asc" | "desc" }> = [];
           let groupByCol: { name?: string } | null = null;
           const colMap = buildColMap(table);
 
@@ -390,7 +417,32 @@ export function createPhase3MemoryDb() {
                 return [evalAggregateProjection(rows)];
               }
 
-              if (maxRows !== null) rows = rows.slice(0, maxRows);
+              if (orderSpecs.length > 0) {
+                rows = [...rows].sort((a, b) => {
+                  for (const spec of orderSpecs) {
+                    const av = a[spec.col];
+                    const bv = b[spec.col];
+                    if (av === bv) continue;
+                    if (av === null || av === undefined) return spec.dir === "asc" ? 1 : -1;
+                    if (bv === null || bv === undefined) return spec.dir === "asc" ? -1 : 1;
+                    let cmp = 0;
+                    if (av instanceof Date || bv instanceof Date) {
+                      cmp = toNum(av) - toNum(bv);
+                    } else if (typeof av === "number" && typeof bv === "number") {
+                      cmp = av - bv;
+                    } else {
+                      cmp = String(av).localeCompare(String(bv));
+                    }
+                    if (cmp !== 0) return spec.dir === "asc" ? cmp : -cmp;
+                  }
+                  return 0;
+                });
+              }
+
+              if (skipRows > 0 || maxRows !== null) {
+                const end = maxRows !== null ? skipRows + maxRows : undefined;
+                rows = rows.slice(skipRows, end);
+              }
 
               if (forOpts?.lock && txCtx) {
                 const blocked = rows.find((r) => {
@@ -431,11 +483,35 @@ export function createPhase3MemoryDb() {
               groupByCol = col;
               return builder;
             },
-            orderBy() {
+            orderBy(...cols: unknown[]) {
+              const parsed: Array<{ col: string; dir: "asc" | "desc" }> = [];
+              for (const c of cols) {
+                if (!c) continue;
+                try {
+                  const { sql: ordSql } = pgDialect.sqlToQuery(
+                    c as Parameters<typeof pgDialect.sqlToQuery>[0]
+                  );
+                  const m = ordSql.match(/"[^"]+"\."([^"]+)"(?:\s+(asc|desc))?/i);
+                  if (m) {
+                    const jsKey = colMap.get(m[1]!) ?? m[1]!;
+                    const dir = (m[2]?.toLowerCase() === "desc" ? "desc" : "asc") as
+                      | "asc"
+                      | "desc";
+                    parsed.push({ col: jsKey, dir });
+                  }
+                } catch {
+                  // Ignore unparseable order expression
+                }
+              }
+              orderSpecs = parsed;
               return builder;
             },
             limit(n: number) {
               maxRows = n;
+              return builder;
+            },
+            offset(n: number) {
+              skipRows = Math.max(0, n);
               return builder;
             },
             for(_strength?: string, config?: { skipLocked?: boolean }) {

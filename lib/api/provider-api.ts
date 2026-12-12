@@ -1,13 +1,17 @@
 import type { ApiSuccessResponse } from "@/lib/admin/types";
 import type {
   AuthenticatedProvider,
+  ProviderAvailabilityPreviewResult,
   ProviderBookingListItem,
+  ProviderBookingsPaginationMeta,
   ProviderCaregiverRecord,
+  ProviderCenterCapacityOverview,
   ProviderCenterSummary,
   ProviderDashboardData,
   ProviderNotificationRecord,
   ProviderProfileRecord,
 } from "@/lib/provider/types";
+import type { ProviderSettingsValidatedPayload } from "@/lib/provider/validation";
 import { providerAxiosClient } from "./provider-axios-client";
 
 function makeIdempotencyHeader(key?: string): Record<string, string> {
@@ -220,7 +224,7 @@ export const providerCentersApi = {
           overnightSafetyPolicyVerified: boolean;
           staffingAssignmentMode: string;
         } | null;
-        overview: Record<string, unknown>;
+        overview: ProviderCenterCapacityOverview;
       }>
     >(`/centers/${centerId}/availability`);
     return data;
@@ -273,7 +277,7 @@ export const providerCentersApi = {
   },
   async saveBookingPolicy(
     centerId: string,
-    payload: Record<string, unknown>
+    payload: ProviderSettingsValidatedPayload | Record<string, unknown>
   ) {
     const { data } = await providerAxiosClient.put<ApiSuccessResponse<unknown>>(
       `/centers/${centerId}/booking-policy`,
@@ -286,33 +290,13 @@ export const providerCentersApi = {
     params: {
       startTime: string;
       endTime: string;
-      careType: "HOURLY" | "FULL_DAY" | "OVERNIGHT";
-      ageGroup?: string;
+      careType?: "HOURLY" | "FULL_DAY" | "OVERNIGHT";
+      ageGroup: string;
       childrenCount?: number;
     }
   ) {
     const { data } = await providerAxiosClient.get<
-      ApiSuccessResponse<{
-        available: boolean;
-        unavailabilityReasons: string[];
-        remainingEligibleCapacity: number;
-        centerCapacity: {
-          effectiveCapacity: number;
-          allocatedCapacity: number;
-          remainingCapacity: number;
-        };
-        ageGroupCapacity: {
-          ageGroup: string;
-          maxChildren: number;
-          allocatedCapacity: number;
-          remainingCapacity: number;
-        };
-        staffingCoverage: {
-          sufficient: boolean;
-          requiredStaff: number;
-          availableVerifiedStaff: number;
-        } | null;
-      }>
+      ApiSuccessResponse<ProviderAvailabilityPreviewResult>
     >(`/centers/${centerId}/availability-preview`, { params });
     return data;
   },
@@ -403,12 +387,18 @@ export const providerBookingsApi = {
     centerId?: string;
     status?: string;
     search?: string;
+    from?: string;
+    to?: string;
     upcomingOnly?: boolean;
     flaggedOnly?: boolean;
     limit?: number;
+    page?: number;
+    offset?: number;
   }) {
     const { data } = await providerAxiosClient.get<
-      ApiSuccessResponse<ProviderBookingListItem[]>
+      ApiSuccessResponse<ProviderBookingListItem[]> & {
+        meta?: ProviderBookingsPaginationMeta;
+      }
     >("/bookings", { params });
     return data;
   },

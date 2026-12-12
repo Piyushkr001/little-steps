@@ -3,6 +3,7 @@ import type {
   BookingPaymentStatus,
   BookingStatus,
   CaregiverVerificationStatus,
+  CareType,
   CenterListingStatus,
   VerificationStatus,
 } from "../admin/types";
@@ -255,4 +256,125 @@ export interface ProviderDashboardData {
   }>;
   recentBookings: ProviderBookingListItem[];
   notifications: ProviderNotificationRecord[];
+}
+
+export interface ProviderBookingsPaginationMeta {
+  total: number;
+  page: number;
+  limit: number;
+  offset: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+export interface ProviderBookingPricingSnapshot {
+  policyVersion: number;
+  currency: string;
+  careType: CareType;
+  billableMinutes: number;
+  billedUnits: number;
+  unitLabel: string;
+  unitRate: string;
+  subtotal: string;
+  minimumCharge: string;
+  minimumChargeApplied: boolean;
+  totalAmount: string;
+  lineItems: Array<{
+    code: string;
+    label: string;
+    quantity: number;
+    unitPrice: string;
+    amount: string;
+  }>;
+  quotedAt: string;
+}
+
+/**
+ * Shared contract for `GET /api/v1/provider/centers/:id/availability-preview`.
+ * Mirrors `AvailabilityEvaluationResult` field-for-field so runtime JSON and
+ * frontend TypeScript types never drift.
+ */
+export interface ProviderAvailabilityPreviewResult {
+  centerId: string;
+  centerName: string;
+  timezone: string | null;
+  requestedInterval: {
+    startTime: string;
+    endTime: string;
+    durationMinutes: number;
+  };
+  careType: CareType;
+  ageGroup: string;
+  childrenCount: number;
+  available: boolean;
+  remainingEligibleCapacity: number;
+  centerCapacity: {
+    approvedCapacity: number;
+    effectiveCapacity: number;
+    peakAllocated: number;
+    remainingCapacity: number;
+  };
+  ageGroupCapacity: {
+    maxCapacity: number | null;
+    peakAllocated: number;
+    remainingCapacity: number;
+    caregiverRatio: string | null;
+  };
+  staffingCoverage: {
+    sufficient: boolean;
+    eligibleCaregiversOnDuty: number;
+    requiredCaregivers: number;
+    remainingSupervisionSlots: number;
+  };
+  restrictions: {
+    overnightEnabled: boolean;
+    overnightSafetyPolicyVerified: boolean;
+    activeExceptions: Array<{
+      exceptionType: string;
+      startTime: string;
+      endTime: string;
+      reason: string;
+    }>;
+  };
+  quotePreview: ProviderBookingPricingSnapshot | null;
+  childAgeEligibility?: {
+    eligible: boolean;
+    reliableForConfirmation: boolean;
+    calculatedAgeMonthsAtStart: number;
+    calculatedAgeMonthsAtEnd: number;
+    matchedAgeGroup: string | null;
+    crossedAgeGroupThreshold: boolean;
+    warnings: string[];
+  } | null;
+  unavailabilityReasons: string[];
+  configurationWarnings: string[];
+  transactionalRevalidationRequired: true;
+  calculatedAt: string;
+}
+
+export interface ProviderCenterCapacityOverview {
+  centerId: string;
+  centerName: string;
+  timezone: string | null;
+  interval: {
+    startTime: string;
+    endTime: string;
+  };
+  approvedCapacity: number;
+  effectiveCenterCapacity: number;
+  peakReservedUnits: number;
+  remainingReservedCapacity: number;
+  reservedUtilizationPercent: number;
+  physicallyPresentCount: number;
+  activeExceptionsCount: number;
+  ageGroupBreakdown: Array<{
+    ageGroup: string;
+    maxChildren: number;
+    effectiveLimit: number;
+    peakAllocated: number;
+    remainingCapacity: number;
+    utilizationPercent: number;
+    caregiverRatio: string;
+  }>;
+  calculatedAt: string;
 }

@@ -1,4 +1,17 @@
-import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  ilike,
+  inArray,
+  lt,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { db } from "../../config/db";
 import {
   attendanceEvents,
@@ -24,7 +37,9 @@ import type {
 } from "../../lib/admin/types";
 import type {
   AuthenticatedProvider,
+  ProviderAvailabilityPreviewResult,
   ProviderBookingListItem,
+  ProviderBookingsPaginationMeta,
   ProviderCaregiverRecord,
   ProviderCenterFutureAvailability,
   ProviderCenterSummary,
@@ -39,6 +54,7 @@ import {
   getCenterAttendanceSummary,
 } from "./attendance.service";
 import { recordAdminAuditLog } from "./audit.service";
+import { recordSecurityCriticalAuditWithRetry } from "./security-audit-reliability.service";
 import {
   checkCenterAvailability,
   getCenterCapacityOverview,
@@ -109,8 +125,8 @@ async function auditCrossTenantDenial(
   resourceId: string,
   ctx?: ProviderRequestContext
 ): Promise<void> {
-  try {
-    await recordAdminAuditLog({
+  await recordSecurityCriticalAuditWithRetry({
+    input: {
       adminUserId: provider.userId,
       adminEmail: provider.email,
       action: "UNAUTHORIZED_PROVIDER_ACCESS_ATTEMPT",
@@ -125,13 +141,9 @@ async function auditCrossTenantDenial(
       },
       ipAddress: ctx?.ipAddress,
       userAgent: ctx?.userAgent,
-    });
-  } catch (err) {
-    console.error(
-      "[ProviderPortal] Cross-tenant audit write failed:",
-      sanitizeErrorForServerLog(err)
-    );
-  }
+    },
+    contextLabel: "cross_tenant_denial",
+  });
 }
 
 /**
@@ -1847,7 +1859,7 @@ export async function previewProviderCenterAvailability(
   provider: AuthenticatedProvider,
   params: Parameters<typeof checkCenterAvailability>[0],
   ctx?: ProviderRequestContext
-) {
+): Promise<ProviderAvailabilityPreviewResult> {
   await assertProviderOwnsCenter(provider, params.centerId, ctx);
   return checkCenterAvailability(params);
 }
@@ -1856,23 +1868,51 @@ export async function previewProviderCenterAvailability(
 // 6. Scoped Booking Operations (Reusing Authoritative Booking Engine)
 // ============================================================================
 
-export async function listProviderBookings(
+function escapeSqlLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+export interface ProviderBookingsFilterInput {
+  centerId?: string;
+  status?: string;
+  search?: string;
+  from?: Date;
+  to?: Date;
+  upcomingOnly?: boolean;
+  flaggedOnly?: boolean;
+  limit?: number;
+  page?: number;
+  offset?: number;
+}
+
+/**
+ * Provider-scoped SQL search, filtering, and deterministic pagination for bookings.
+ *
+ * All ownership, status, centre, date-range, and text-search filters are applied
+ * in PostgreSQL BEFORE `LIMIT`/`OFFSET` so matches beyond page 1 are never dropped
+ * and cross-provider bookings can never leak.
+ */
+export async function listProviderBookingsPaginated(
   provider: AuthenticatedProvider,
-  filters?: {
-    centerId?: string;
-    status?: string;
-    search?: string;
-    upcomingOnly?: boolean;
-    flaggedOnly?: boolean;
-    limit?: number;
-  },
+  filters?: ProviderBookingsFilterInput,
   ctx?: ProviderRequestContext
-): Promise<ProviderBookingListItem[]> {
+): Promise<{
+  items: ProviderBookingListItem[];
+  pagination: ProviderBookingsPaginationMeta;
+}> {
   if (filters?.centerId) {
     await assertProviderOwnsCenter(provider, filters.centerId, ctx);
   }
 
   const limit = Math.min(100, Math.max(1, filters?.limit ?? 50));
+  const offset =
+    filters?.offset !== undefined
+      ? Math.max(0, filters.offset)
+      : filters?.page !== undefined
+        ? (Math.max(1, filters.page) - 1) * limit
+        : 0;
+  const page = Math.floor(offset / limit) + 1;
+
   const conditions = [eq(bookings.providerId, provider.providerId)];
 
   if (filters?.centerId) {
@@ -1881,6 +1921,12 @@ export async function listProviderBookings(
   if (filters?.status && filters.status !== "ALL") {
     conditions.push(eq(bookings.status, filters.status as BookingStatus));
   }
+  if (filters?.from) {
+    conditions.push(gte(bookings.startTime, filters.from));
+  }
+  if (filters?.to) {
+    conditions.push(lte(bookings.startTime, filters.to));
+  }
   if (filters?.upcomingOnly) {
     conditions.push(gte(bookings.endTime, new Date()));
   }
@@ -1888,26 +1934,90 @@ export async function listProviderBookings(
     conditions.push(eq(bookings.staffingFlagged, true));
   }
 
-  const rows = await db
-    .select()
-    .from(bookings)
-    .where(and(...conditions))
-    .orderBy(desc(bookings.startTime))
-    .limit(limit);
+  const trimmedSearch = filters?.search?.trim() ?? "";
+  if (trimmedSearch.length > 0) {
+    const pattern = `%${escapeSqlLikePattern(trimmedSearch)}%`;
+    const [matchingCenters, matchingChildren, matchingParents] =
+      await Promise.all([
+        db
+          .select({ id: centers.id })
+          .from(centers)
+          .where(
+            and(
+              eq(centers.providerId, provider.providerId),
+              ilike(centers.name, pattern)
+            )
+          ),
+        db
+          .select({ id: children.id })
+          .from(children)
+          .where(ilike(children.firstName, pattern)),
+        db
+          .select({ id: users.id })
+          .from(users)
+          .where(ilike(users.name, pattern)),
+      ]);
 
-  const enriched = await enrichProviderBookingRows(rows);
-  if (!filters?.search?.trim()) {
-    return enriched;
+    const searchClauses = [
+      ilike(bookings.bookingReference, pattern),
+      ilike(bookings.notes, pattern),
+    ];
+    const centerIds = matchingCenters.map((c) => c.id);
+    if (centerIds.length > 0) {
+      searchClauses.push(inArray(bookings.centerId, centerIds));
+    }
+    const childIds = matchingChildren.map((c) => c.id);
+    if (childIds.length > 0) {
+      searchClauses.push(inArray(bookings.childId, childIds));
+    }
+    const parentIds = matchingParents.map((p) => p.id);
+    if (parentIds.length > 0) {
+      searchClauses.push(inArray(bookings.parentId, parentIds));
+    }
+
+    conditions.push(or(...searchClauses)!);
   }
 
-  const q = filters.search.trim().toLowerCase();
-  return enriched.filter(
-    (b) =>
-      b.bookingReference.toLowerCase().includes(q) ||
-      b.childFirstName.toLowerCase().includes(q) ||
-      b.parentName.toLowerCase().includes(q) ||
-      b.centerName.toLowerCase().includes(q)
-  );
+  const whereExpr = and(...conditions);
+
+  const [countRows, rows] = await Promise.all([
+    db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(bookings)
+      .where(whereExpr),
+    db
+      .select()
+      .from(bookings)
+      .where(whereExpr)
+      .orderBy(desc(bookings.startTime), desc(bookings.id))
+      .limit(limit)
+      .offset(offset),
+  ]);
+
+  const total = Number(countRows[0]?.total ?? 0);
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+  const items = await enrichProviderBookingRows(rows);
+
+  return {
+    items,
+    pagination: {
+      total,
+      page,
+      limit,
+      offset,
+      totalPages,
+      hasMore: offset + rows.length < total,
+    },
+  };
+}
+
+export async function listProviderBookings(
+  provider: AuthenticatedProvider,
+  filters?: ProviderBookingsFilterInput,
+  ctx?: ProviderRequestContext
+): Promise<ProviderBookingListItem[]> {
+  const result = await listProviderBookingsPaginated(provider, filters, ctx);
+  return result.items;
 }
 
 export async function getProviderBookingDetail(

@@ -442,11 +442,35 @@ export const providerListBookingsQuerySchema = z
       ])
       .optional(),
     search: z.string().trim().max(120).optional(),
+    from: isoDateTimeQuery("from").optional(),
+    to: isoDateTimeQuery("to").optional(),
     upcomingOnly: strictBooleanQuery("upcomingOnly").optional().default(false),
     flaggedOnly: strictBooleanQuery("flaggedOnly").optional().default(false),
     limit: strictPositiveIntQuery(1, 100, "limit").optional().default(50),
+    page: strictPositiveIntQuery(1, 10_000, "page").optional(),
+    offset: strictPositiveIntQuery(0, 1_000_000, "offset").optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (
+      val.from &&
+      val.to &&
+      new Date(val.to).getTime() <= new Date(val.from).getTime()
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["to"],
+        message: "'to' timestamp must be strictly after 'from' timestamp.",
+      });
+    }
+    if (val.page !== undefined && val.offset !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["offset"],
+        message: "Provide either 'page' or 'offset', not both.",
+      });
+    }
+  });
 
 export const providerAttendanceQuerySchema = z
   .object({
@@ -459,3 +483,187 @@ export const providerListNotificationsQuerySchema = z
     limit: strictPositiveIntQuery(1, 100, "limit").optional().default(30),
   })
   .strict();
+
+// ============================================================================
+// Shared Provider Settings Form Validation (Matches Backend Zod Bounds Exactly)
+// ============================================================================
+
+export const PROVIDER_POLICY_LIMITS = {
+  holdDurationMinutes: { min: 1, max: 120 },
+  cancellationCutoffMinutes: { min: 0, max: 43_200 },
+  modificationCutoffMinutes: { min: 0, max: 43_200 },
+} as const;
+
+export type ProviderSettingsField =
+  | "currency"
+  | "hourlyRate"
+  | "fullDayRate"
+  | "overnightRate"
+  | "holdDurationMinutes"
+  | "cancellationCutoffMinutes"
+  | "modificationCutoffMinutes"
+  | "staffingAssignmentMode";
+
+export interface ProviderSettingsFormRawInput {
+  currency: string;
+  hourlyRate: string;
+  fullDayRate: string;
+  overnightRate: string;
+  holdDurationMinutes: string;
+  cancellationCutoffMinutes: string;
+  modificationCutoffMinutes: string;
+  staffingAssignmentMode: string;
+}
+
+export interface ProviderSettingsValidatedPayload {
+  currency: string;
+  hourlyRate: string;
+  fullDayRate: string;
+  overnightRate: string;
+  holdDurationMinutes: number;
+  cancellationCutoffMinutes: number;
+  modificationCutoffMinutes: number;
+  staffingAssignmentMode:
+    | "ROSTER_RATIO_WITH_OPTIONAL_NAMED"
+    | "NAMED_SHIFT_REQUIRED";
+}
+
+function parseStrictBoundedInteger(
+  raw: string,
+  min: number,
+  max: number,
+  label: string
+): { ok: true; value: number } | { ok: false; message: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, message: `${label} is required.` };
+  }
+  if (!/^-?\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `${label} must be a whole integer between ${min} and ${max}.`,
+    };
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    return {
+      ok: false,
+      message: `${label} must be between ${min} and ${max} minutes.`,
+    };
+  }
+  return { ok: true, value: n };
+}
+
+/**
+ * Validates Provider Settings form inputs explicitly against the exact backend
+ * `providerBookingPolicySchema` bounds. Never silently replaces invalid or empty
+ * inputs with default values.
+ */
+export function validateProviderSettingsForm(
+  raw: ProviderSettingsFormRawInput
+):
+  | { ok: true; payload: ProviderSettingsValidatedPayload }
+  | {
+      ok: false;
+      fieldErrors: Partial<Record<ProviderSettingsField, string>>;
+    } {
+  const fieldErrors: Partial<Record<ProviderSettingsField, string>> = {};
+
+  const currency = raw.currency.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    fieldErrors.currency =
+      "Currency must be a 3-letter ISO-4217 code (e.g. USD, INR, EUR).";
+  }
+
+  const decimalPattern = /^\d+(?:\.\d{1,2})?$/;
+  const hourlyRate = raw.hourlyRate.trim();
+  if (!decimalPattern.test(hourlyRate)) {
+    fieldErrors.hourlyRate =
+      "Hourly rate must be a non-negative amount with up to 2 decimal places.";
+  }
+
+  const fullDayRate = raw.fullDayRate.trim();
+  if (!decimalPattern.test(fullDayRate)) {
+    fieldErrors.fullDayRate =
+      "Full-day rate must be a non-negative amount with up to 2 decimal places.";
+  }
+
+  const overnightRate = raw.overnightRate.trim();
+  if (!decimalPattern.test(overnightRate)) {
+    fieldErrors.overnightRate =
+      "Overnight rate must be a non-negative amount with up to 2 decimal places.";
+  }
+
+  const holdRes = parseStrictBoundedInteger(
+    raw.holdDurationMinutes,
+    PROVIDER_POLICY_LIMITS.holdDurationMinutes.min,
+    PROVIDER_POLICY_LIMITS.holdDurationMinutes.max,
+    "Hold duration"
+  );
+  if (!holdRes.ok) {
+    fieldErrors.holdDurationMinutes = holdRes.message;
+  }
+
+  const cancelRes = parseStrictBoundedInteger(
+    raw.cancellationCutoffMinutes,
+    PROVIDER_POLICY_LIMITS.cancellationCutoffMinutes.min,
+    PROVIDER_POLICY_LIMITS.cancellationCutoffMinutes.max,
+    "Cancellation cutoff"
+  );
+  if (!cancelRes.ok) {
+    fieldErrors.cancellationCutoffMinutes = cancelRes.message;
+  }
+
+  const modRes = parseStrictBoundedInteger(
+    raw.modificationCutoffMinutes,
+    PROVIDER_POLICY_LIMITS.modificationCutoffMinutes.min,
+    PROVIDER_POLICY_LIMITS.modificationCutoffMinutes.max,
+    "Reschedule cutoff"
+  );
+  if (!modRes.ok) {
+    fieldErrors.modificationCutoffMinutes = modRes.message;
+  }
+
+  const mode = raw.staffingAssignmentMode.trim();
+  if (
+    mode !== "ROSTER_RATIO_WITH_OPTIONAL_NAMED" &&
+    mode !== "NAMED_SHIFT_REQUIRED"
+  ) {
+    fieldErrors.staffingAssignmentMode =
+      "Select a supported staffing assignment mode.";
+  }
+
+  if (Object.keys(fieldErrors).length > 0) {
+    return { ok: false, fieldErrors };
+  }
+
+  const candidate: ProviderSettingsValidatedPayload = {
+    currency,
+    hourlyRate,
+    fullDayRate,
+    overnightRate,
+    holdDurationMinutes: (holdRes as { ok: true; value: number }).value,
+    cancellationCutoffMinutes: (cancelRes as { ok: true; value: number }).value,
+    modificationCutoffMinutes: (modRes as { ok: true; value: number }).value,
+    staffingAssignmentMode: mode as
+      | "ROSTER_RATIO_WITH_OPTIONAL_NAMED"
+      | "NAMED_SHIFT_REQUIRED",
+  };
+
+  // Final authoritative check against backend Zod schema
+  const schemaCheck = providerBookingPolicySchema.safeParse(candidate);
+  if (!schemaCheck.success) {
+    for (const issue of schemaCheck.error.issues) {
+      const key = issue.path[0] as ProviderSettingsField | undefined;
+      if (key && !fieldErrors[key]) {
+        fieldErrors[key] = issue.message;
+      }
+    }
+    if (Object.keys(fieldErrors).length === 0) {
+      fieldErrors.currency = schemaCheck.error.issues[0]?.message ?? "Invalid booking policy.";
+    }
+    return { ok: false, fieldErrors };
+  }
+
+  return { ok: true, payload: candidate };
+}
