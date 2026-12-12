@@ -173,12 +173,21 @@ export interface ProviderCenterFutureAvailability {
   remainingReservedCapacity: number;
   bookablePlaces: number;
   staffingShortage: boolean;
+  /** High-level operational classification distinguishing availability, setup, and technical errors. */
+  outcome: "AVAILABLE" | "UNAVAILABLE" | "SETUP_INCOMPLETE" | "ERROR";
   status:
     | "AVAILABLE"
     | "FULLY_BOOKED"
     | "STAFFING_LIMITED"
     | "CLOSED"
-    | "SETUP_INCOMPLETE";
+    | "SETUP_INCOMPLETE"
+    | "ERROR";
+  /** True when an unexpected DB or availability-service failure prevented authoritative evaluation. */
+  degraded: boolean;
+  /** Sanitized operational error code when degraded; never exposes raw database errors. */
+  diagnosticCode: string | null;
+  /** Sanitized operator-safe explanation when degraded. */
+  diagnosticMessage: string | null;
   reasons: string[];
 }
 
@@ -211,6 +220,8 @@ export interface ProviderDashboardData {
     };
     centersWithStaffingShortage: number;
     fullyBookedCenters: number;
+    degradedAvailabilityCenters: number;
+    availabilityDegraded: boolean;
     pendingBookingConfirmations: number;
     staffingFlaggedBookings: number;
     unreadNotifications: number;
@@ -235,7 +246,8 @@ export interface ProviderDashboardData {
       | "PENDING_BOOKING_CONFIRMATION"
       | "STAFFING_REASSIGNMENT_REQUIRED"
       | "CAREGIVER_VERIFICATION_PENDING"
-      | "CENTER_SETUP_INCOMPLETE";
+      | "CENTER_SETUP_INCOMPLETE"
+      | "AVAILABILITY_CHECK_DEGRADED";
     title: string;
     description: string;
     href: string;

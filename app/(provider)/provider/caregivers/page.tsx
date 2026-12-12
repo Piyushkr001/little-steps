@@ -192,19 +192,34 @@ export default function ProviderCaregiversPage() {
   const handleCreateShift = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!shiftCaregiver) return;
-    setSubmitting(true);
     setError(null);
     setFeedback(null);
+    const startDate = new Date(shiftStart);
+    const endDate = new Date(shiftEnd);
+    if (
+      Number.isNaN(startDate.getTime()) ||
+      Number.isNaN(endDate.getTime()) ||
+      endDate <= startDate
+    ) {
+      setError("Shift end time must be strictly after shift start time.");
+      return;
+    }
+    const parsedAgeGroups = shiftAgeGroups
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parsedAgeGroups.length === 0) {
+      setError("Specify at least one supported age group for the shift.");
+      return;
+    }
+    setSubmitting(true);
     try {
       await providerCaregiversApi.createShift({
         caregiverId: shiftCaregiver.id,
         centerId: shiftCaregiver.centerId,
-        shiftStart: new Date(shiftStart).toISOString(),
-        shiftEnd: new Date(shiftEnd).toISOString(),
-        supportedAgeGroups: shiftAgeGroups
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean),
+        shiftStart: startDate.toISOString(),
+        shiftEnd: endDate.toISOString(),
+        supportedAgeGroups: parsedAgeGroups,
         maxConcurrentChildren: Number(shiftMaxChildren) || 1,
       });
       setShiftCaregiver(null);

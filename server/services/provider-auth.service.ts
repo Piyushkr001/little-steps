@@ -10,6 +10,7 @@ import {
   verificationReviewHistory,
 } from "../../config/schema";
 import type { AuthenticatedProvider } from "../../lib/provider/types";
+import { sanitizeErrorForServerLog } from "../config/runtime-config";
 import { sendProviderOtpEmail } from "../mail/provider-otp.mail";
 import {
   generateCsrfToken,
@@ -23,7 +24,56 @@ import {
   PROVIDER_SESSION_TTL_HOURS,
   verifyProviderOtpHash,
 } from "../security/crypto";
-import { recordAdminAuditLog } from "./audit.service";
+import {
+  recordAdminAuditLog,
+  type RecordAdminAuditInput,
+} from "./audit.service";
+
+export type ProviderAuthAuditLogger = (
+  input: RecordAdminAuditInput,
+  executor?: DbClientOrTx
+) => Promise<unknown>;
+
+let testProviderAuthAuditHook: ProviderAuthAuditLogger | null = null;
+
+export function setProviderAuthAuditHookForTests(
+  fn: ProviderAuthAuditLogger | null
+): void {
+  if (process.env.NODE_ENV === "production" && fn !== null) {
+    throw new Error(
+      "SECURITY_VIOLATION: Provider auth audit test hook is prohibited in production."
+    );
+  }
+  testProviderAuthAuditHook = fn;
+}
+
+/**
+ * Persists a non-critical Provider Auth audit event without allowing an audit-table
+ * outage to falsely fail an already-delivered OTP email, roll back failed-attempt
+ * lockout increments, or mask an underlying SMTP delivery error.
+ * Never logs OTP values, hashes, session tokens, or credentials.
+ */
+async function safeRecordProviderAuthAudit(
+  input: RecordAdminAuditInput,
+  contextLabel: string,
+  executor: DbClientOrTx = db
+): Promise<boolean> {
+  const logger: ProviderAuthAuditLogger =
+    (process.env.NODE_ENV !== "production" && testProviderAuthAuditHook) ||
+    recordAdminAuditLog;
+  try {
+    await logger(input, executor);
+    return true;
+  } catch (err) {
+    console.error("[ProviderAuth] Noncritical audit write failed", {
+      context: contextLabel,
+      action: input.action,
+      entityId: input.entityId ?? null,
+      error: sanitizeErrorForServerLog(err),
+    });
+    return false;
+  }
+}
 
 export class ProviderAuthError extends Error {
   statusCode: number;
@@ -82,18 +132,21 @@ export async function verifyProviderEligibilityByEmail(
     providerId?: string | null
   ): Promise<never> => {
     if (auditContext?.recordRejectionAudit) {
-      await recordAdminAuditLog({
-        adminUserId: userId ?? null,
-        adminEmail: email || "unknown",
-        action: "UNAUTHORIZED_PROVIDER_ACCESS_ATTEMPT",
-        entityType: "PROVIDER_AUTH",
-        entityId: providerId ?? userId ?? null,
-        summary: `Rejected Provider Portal authentication attempt (${internalReason})`,
-        outcome: "DENIED",
-        newState: { reason: internalReason },
-        ipAddress: auditContext.ipAddress,
-        userAgent: auditContext.userAgent,
-      });
+      await safeRecordProviderAuthAudit(
+        {
+          adminUserId: userId ?? null,
+          adminEmail: email || "unknown",
+          action: "UNAUTHORIZED_PROVIDER_ACCESS_ATTEMPT",
+          entityType: "PROVIDER_AUTH",
+          entityId: providerId ?? userId ?? null,
+          summary: `Rejected Provider Portal authentication attempt (${internalReason})`,
+          outcome: "DENIED",
+          newState: { reason: internalReason },
+          ipAddress: auditContext.ipAddress,
+          userAgent: auditContext.userAgent,
+        },
+        "eligibility_rejected"
+      );
     }
     throw new ProviderAuthError(
       "PROVIDER_ACCESS_DENIED",
@@ -303,12 +356,16 @@ export async function issueProviderOtpChallenge(params: {
             isNull(providerOtpChallenges.consumedAt)
           )
         );
-    } catch {
-      // Best-effort challenge invalidation after mail failure
+    } catch (invErr) {
+      console.error("[ProviderAuth] Challenge invalidation after SMTP failure failed", {
+        providerId: issuedTx.provider.id,
+        challengeId: issuedTx.challengeId,
+        error: sanitizeErrorForServerLog(invErr),
+      });
     }
 
-    try {
-      await recordAdminAuditLog({
+    await safeRecordProviderAuthAudit(
+      {
         adminUserId: issuedTx.user.id,
         adminEmail: issuedTx.user.email,
         action: "PROVIDER_OTP_DELIVERY_FAILED",
@@ -324,31 +381,35 @@ export async function issueProviderOtpChallenge(params: {
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
-      });
-    } catch {
-      // Never mask original mail delivery error
-    }
+      },
+      "otp_delivery_failed"
+    );
 
     throw mailErr;
   }
 
-  await recordAdminAuditLog({
-    adminUserId: issuedTx.user.id,
-    adminEmail: issuedTx.user.email,
-    action: params.isResend ? "PROVIDER_OTP_RESENT" : "PROVIDER_OTP_ISSUED",
-    entityType: "PROVIDER_AUTH",
-    entityId: issuedTx.provider.id,
-    summary: `Issued Provider Portal login OTP for ${issuedTx.provider.organizationName}`,
-    outcome: "SUCCESS",
-    newState: {
-      actorType: "PROVIDER",
-      actorRole: "PROVIDER",
-      providerId: issuedTx.provider.id,
-      challengeId: issuedTx.challengeId,
+  // Audit persistence is deliberately decoupled from SMTP delivery so an audit write
+  // failure NEVER misreports a successfully delivered OTP email as failed or causes duplicate sends.
+  await safeRecordProviderAuthAudit(
+    {
+      adminUserId: issuedTx.user.id,
+      adminEmail: issuedTx.user.email,
+      action: params.isResend ? "PROVIDER_OTP_RESENT" : "PROVIDER_OTP_ISSUED",
+      entityType: "PROVIDER_AUTH",
+      entityId: issuedTx.provider.id,
+      summary: `Issued Provider Portal login OTP for ${issuedTx.provider.organizationName}`,
+      outcome: "SUCCESS",
+      newState: {
+        actorType: "PROVIDER",
+        actorRole: "PROVIDER",
+        providerId: issuedTx.provider.id,
+        challengeId: issuedTx.challengeId,
+      },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
     },
-    ipAddress: params.ipAddress,
-    userAgent: params.userAgent,
-  });
+    params.isResend ? "otp_resent" : "otp_issued"
+  );
 
   return {
     email: issuedTx.user.email,
@@ -481,8 +542,9 @@ export async function verifyProviderOtpAndCreateSession(params: {
           .where(eq(providerOtpChallenges.id, challenge.id));
       }
 
-      await recordAdminAuditLog(
-        {
+      return {
+        ok: false as const,
+        auditInput: {
           adminUserId: user.id,
           adminEmail: user.email,
           action: "PROVIDER_OTP_VERIFICATION_FAILED",
@@ -491,7 +553,7 @@ export async function verifyProviderOtpAndCreateSession(params: {
           summary: locked
             ? `Provider OTP locked after ${nextAttempts} failed attempts for ${provider.organizationName}`
             : `Invalid Provider OTP attempt (${nextAttempts}/${challenge.maxAttempts})`,
-          outcome: "DENIED",
+          outcome: "DENIED" as const,
           newState: {
             actorType: "PROVIDER",
             actorRole: "PROVIDER",
@@ -502,11 +564,6 @@ export async function verifyProviderOtpAndCreateSession(params: {
           ipAddress: params.ipAddress,
           userAgent: params.userAgent,
         },
-        tx
-      );
-
-      return {
-        ok: false as const,
         error: new ProviderAuthError(
           locked ? "OTP_MAX_ATTEMPTS_EXCEEDED" : "INVALID_OTP",
           locked
@@ -570,27 +627,6 @@ export async function verifyProviderOtpAndCreateSession(params: {
       .set({ lastLoginAt: now, updatedAt: now })
       .where(eq(users.id, user.id));
 
-    await recordAdminAuditLog(
-      {
-        adminUserId: user.id,
-        adminEmail: user.email,
-        action: "PROVIDER_LOGIN_SUCCEEDED",
-        entityType: "PROVIDER_AUTH",
-        entityId: provider.id,
-        summary: `Provider user authenticated for ${provider.organizationName}`,
-        outcome: "SUCCESS",
-        newState: {
-          actorType: "PROVIDER",
-          actorRole: "PROVIDER",
-          providerId: provider.id,
-          sessionId: createdSession?.id ?? null,
-        },
-        ipAddress: params.ipAddress,
-        userAgent: params.userAgent,
-      },
-      tx
-    );
-
     return {
       ok: true as const,
       user,
@@ -605,8 +641,35 @@ export async function verifyProviderOtpAndCreateSession(params: {
   });
 
   if (!txOutcome.ok) {
+    if ("auditInput" in txOutcome && txOutcome.auditInput) {
+      await safeRecordProviderAuthAudit(
+        txOutcome.auditInput,
+        "otp_verification_failed"
+      );
+    }
     throw txOutcome.error;
   }
+
+  await safeRecordProviderAuthAudit(
+    {
+      adminUserId: txOutcome.user.id,
+      adminEmail: txOutcome.user.email,
+      action: "PROVIDER_LOGIN_SUCCEEDED",
+      entityType: "PROVIDER_AUTH",
+      entityId: txOutcome.provider.id,
+      summary: `Provider user authenticated for ${txOutcome.provider.organizationName}`,
+      outcome: "SUCCESS",
+      newState: {
+        actorType: "PROVIDER",
+        actorRole: "PROVIDER",
+        providerId: txOutcome.provider.id,
+        sessionId: txOutcome.session.id,
+      },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    },
+    "login_succeeded"
+  );
 
   const authenticatedProvider: AuthenticatedProvider = {
     userId: txOutcome.user.id,
@@ -708,11 +771,14 @@ export async function validateProviderSessionToken(
 
   // Throttle lastActiveAt writes (every 5 minutes)
   if (now.getTime() - session.lastActiveAt.getTime() > 5 * 60 * 1000) {
-    await db
-      .update(providerSessions)
-      .set({ lastActiveAt: now })
-      .where(eq(providerSessions.id, session.id))
-      .catch(() => null);
+    try {
+      await db
+        .update(providerSessions)
+        .set({ lastActiveAt: now })
+        .where(eq(providerSessions.id, session.id));
+    } catch {
+      // Non-critical session heartbeat update
+    }
   }
 
   return {
@@ -979,16 +1045,24 @@ export async function revokeProviderSession(params: {
       .from(users)
       .where(eq(users.id, revoked.userId))
       .limit(1);
-    await recordAdminAuditLog({
-      adminUserId: revoked.userId,
-      adminEmail: u?.email ?? "provider",
-      action: "PROVIDER_LOGOUT",
-      entityType: "PROVIDER_AUTH",
-      entityId: revoked.providerId,
-      summary: `Revoked Provider Portal session (${params.reason ?? "PROVIDER_LOGOUT"})`,
-      outcome: "SUCCESS",
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-    });
+    await safeRecordProviderAuthAudit(
+      {
+        adminUserId: revoked.userId,
+        adminEmail: u?.email ?? "provider",
+        action: "PROVIDER_LOGOUT",
+        entityType: "PROVIDER_AUTH",
+        entityId: revoked.providerId,
+        summary: `Revoked Provider Portal session (${params.reason ?? "PROVIDER_LOGOUT"})`,
+        outcome: "SUCCESS",
+        newState: {
+          actorType: "PROVIDER",
+          actorRole: "PROVIDER",
+          providerId: revoked.providerId,
+        },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      },
+      "logout"
+    );
   }
 }

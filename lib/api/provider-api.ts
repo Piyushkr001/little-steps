@@ -288,17 +288,30 @@ export const providerCentersApi = {
       endTime: string;
       careType: "HOURLY" | "FULL_DAY" | "OVERNIGHT";
       ageGroup?: string;
+      childrenCount?: number;
     }
   ) {
     const { data } = await providerAxiosClient.get<
       ApiSuccessResponse<{
         available: boolean;
-        blockingReasons: Array<{ code: string; message: string }>;
+        unavailabilityReasons: string[];
+        remainingEligibleCapacity: number;
         centerCapacity: {
-          approvedCapacity: number;
-          peakAllocated: number;
-          remainingPlaces: number;
+          effectiveCapacity: number;
+          allocatedCapacity: number;
+          remainingCapacity: number;
         };
+        ageGroupCapacity: {
+          ageGroup: string;
+          maxChildren: number;
+          allocatedCapacity: number;
+          remainingCapacity: number;
+        };
+        staffingCoverage: {
+          sufficient: boolean;
+          requiredStaff: number;
+          availableVerifiedStaff: number;
+        } | null;
       }>
     >(`/centers/${centerId}/availability-preview`, { params });
     return data;
@@ -504,6 +517,8 @@ export const providerAttendanceApi = {
   async checkIn(
     bookingId: string,
     payload: {
+      centerId?: string;
+      childId?: string;
       authorizedGuardianName: string;
       authorizedGuardianRelationship: string;
       notes?: string;
@@ -520,6 +535,8 @@ export const providerAttendanceApi = {
   async checkOut(
     bookingId: string,
     payload: {
+      centerId?: string;
+      childId?: string;
       authorizedGuardianName: string;
       authorizedGuardianRelationship: string;
       pickupVerificationMethod:

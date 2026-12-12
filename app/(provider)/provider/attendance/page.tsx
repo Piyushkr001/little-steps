@@ -84,6 +84,7 @@ export default function ProviderAttendancePage() {
   const [authorizedPickups, setAuthorizedPickups] = useState<
     AuthorizedPickupItem[]
   >([]);
+  const [pickupLoadError, setPickupLoadError] = useState<string | null>(null);
   const [pickupMethod, setPickupMethod] = useState<
     "GOVERNMENT_ID" | "GUARDIAN_PIN" | "AUTHORIZED_PICKUP_LIST"
   >("GOVERNMENT_ID");
@@ -138,11 +139,14 @@ export default function ProviderAttendancePage() {
     setGuardianPin("");
     setNotes("");
     setAuthorizedPickups([]);
+    setPickupLoadError(null);
     try {
       const detail = await providerBookingsApi.getDetail(bk.id);
       setAuthorizedPickups(detail.data.authorizedPickups);
-    } catch {
-      // Keep empty list on fetch failure
+    } catch (err) {
+      setPickupLoadError(
+        `Unable to load registered pickup delegates: ${extractProviderApiError(err)}`
+      );
     }
   };
 
@@ -154,6 +158,8 @@ export default function ProviderAttendancePage() {
     setFeedback(null);
     try {
       await providerAttendanceApi.checkIn(checkInTarget.id, {
+        centerId: checkInTarget.centerId,
+        childId: checkInTarget.childId,
         authorizedGuardianName: guardianName.trim(),
         authorizedGuardianRelationship: guardianRel.trim(),
         notes: notes.trim() || undefined,
@@ -178,6 +184,8 @@ export default function ProviderAttendancePage() {
     setFeedback(null);
     try {
       await providerAttendanceApi.checkOut(checkOutTarget.id, {
+        centerId: checkOutTarget.centerId,
+        childId: checkOutTarget.childId,
         authorizedGuardianName: guardianName.trim(),
         authorizedGuardianRelationship: guardianRel.trim(),
         pickupVerificationMethod: pickupMethod,
@@ -487,6 +495,15 @@ export default function ProviderAttendancePage() {
           </DialogHeader>
 
           <form onSubmit={handleCheckOut} className="space-y-3">
+            {pickupLoadError && (
+              <Alert variant="destructive">
+                <AlertCircle className="size-4" />
+                <AlertTitle>Delegate List Unavailable</AlertTitle>
+                <AlertDescription className="text-xs">
+                  {pickupLoadError}
+                </AlertDescription>
+              </Alert>
+            )}
             {authorizedPickups.length > 0 && (
               <div className="space-y-1.5 rounded-xl bg-[#F6FBF9] p-3 text-xs dark:bg-muted/40">
                 <p className="font-semibold text-slate-700 dark:text-foreground">

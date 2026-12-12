@@ -2,7 +2,7 @@ name: Little Steps Scheduled Maintenance
 
 on:
   schedule:
-    # Runs every 15 minutes when repository secrets are configured.
+    # Authoritative 15-minute production scheduler once repository secrets are configured.
     # Invokes the authenticated POST /api/v1/internal/maintenance/run endpoint.
     - cron: "*/15 * * * *"
   workflow_dispatch:
@@ -14,16 +14,33 @@ jobs:
   run-maintenance:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger authenticated booking & notification maintenance cycle
+      - name: Check scheduler secrets configuration
+        id: check-config
         env:
           APP_MAINTENANCE_URL: ${{ secrets.APP_MAINTENANCE_URL }}
           CRON_MAINTENANCE_SECRET: ${{ secrets.CRON_MAINTENANCE_SECRET }}
         run: |
           if [ -z "$APP_MAINTENANCE_URL" ] || [ -z "$CRON_MAINTENANCE_SECRET" ]; then
-            echo "SKIPPED: Set APP_MAINTENANCE_URL (https://<prod-domain>) and CRON_MAINTENANCE_SECRET repository secrets to activate scheduled maintenance."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Scheduled Maintenance Skipped::APP_MAINTENANCE_URL and/or CRON_MAINTENANCE_SECRET repository secrets are not configured. Maintenance did NOT execute."
+            {
+              echo "### Scheduled Maintenance Status: SKIPPED (Not Configured)"
+              echo ""
+              echo "- **Executed:** No"
+              echo "- **Reason:** Required repository secrets (\`APP_MAINTENANCE_URL\`, \`CRON_MAINTENANCE_SECRET\`) are absent."
+              echo "- **Action Required:** Configure both secrets in GitHub Repository Settings → Secrets and variables → Actions, then run \`workflow_dispatch\` to verify."
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger authenticated booking & notification maintenance cycle
+        if: steps.check-config.outputs.configured == 'true'
+        env:
+          APP_MAINTENANCE_URL: ${{ secrets.APP_MAINTENANCE_URL }}
+          CRON_MAINTENANCE_SECRET: ${{ secrets.CRON_MAINTENANCE_SECRET }}
+        run: |
           BASE_URL="${APP_MAINTENANCE_URL%/}"
           HTTP_STATUS=$(curl -sS -o /tmp/maint_response.json -w "%{http_code}" \
             -X POST "${BASE_URL}/api/v1/internal/maintenance/run" \
@@ -33,7 +50,21 @@ jobs:
 
           echo "Maintenance endpoint returned HTTP ${HTTP_STATUS}"
           if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+            echo "::error title=Scheduled Maintenance Failed::Endpoint returned HTTP ${HTTP_STATUS}."
+            {
+              echo "### Scheduled Maintenance Status: FAILED (HTTP ${HTTP_STATUS})"
+              echo ""
+              echo "- **Executed:** Yes (returned failure)"
+              echo "- **HTTP Status:** ${HTTP_STATUS}"
+            } >> "$GITHUB_STEP_SUMMARY"
             cat /tmp/maint_response.json
             echo ""
             exit 1
           fi
+
+          {
+            echo "### Scheduled Maintenance Status: EXECUTED (HTTP ${HTTP_STATUS})"
+            echo ""
+            echo "- **Executed:** Yes"
+            echo "- **HTTP Status:** ${HTTP_STATUS}"
+          } >> "$GITHUB_STEP_SUMMARY"

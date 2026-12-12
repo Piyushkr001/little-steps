@@ -206,13 +206,23 @@ function ProviderAvailabilityContent() {
   const handleAddException = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCenterId) return;
-    setSavingException(true);
     setError(null);
     setFeedback(null);
+    const startDate = new Date(excStart);
+    const endDate = new Date(excEnd);
+    if (
+      Number.isNaN(startDate.getTime()) ||
+      Number.isNaN(endDate.getTime()) ||
+      endDate <= startDate
+    ) {
+      setError("Exception end time must be strictly after start time.");
+      return;
+    }
+    setSavingException(true);
     try {
       await providerCentersApi.createAvailabilityException(selectedCenterId, {
-        startTime: new Date(excStart).toISOString(),
-        endTime: new Date(excEnd).toISOString(),
+        startTime: startDate.toISOString(),
+        endTime: endDate.toISOString(),
         exceptionType: excType,
         reducedCapacity:
           excType === "REDUCED_CAPACITY" && excCapOverride

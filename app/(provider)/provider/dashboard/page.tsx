@@ -124,6 +124,25 @@ export default function ProviderDashboardPage() {
         </div>
       </div>
 
+      {stats.availabilityDegraded && (
+        <Alert variant="destructive">
+          <AlertTriangle className="size-4" />
+          <AlertTitle>Future Availability Preview Partially Degraded</AlertTitle>
+          <AlertDescription className="mt-1 flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Future bookability could not be calculated for{" "}
+              {stats.degradedAvailabilityCenters} centre(s) due to a temporary
+              service error. Live physical occupancy remains accurate, and
+              booking confirmations continue to enforce transactional capacity
+              and staffing checks.
+            </span>
+            <Button variant="outline" size="sm" onClick={loadDashboard}>
+              Retry Preview
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Primary KPI Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="rounded-2xl border-[#d7ece8]">
@@ -178,9 +197,16 @@ export default function ProviderDashboardPage() {
               {stats.todayCheckIns} in / {stats.todayCheckOuts} out today
             </p>
             <p className="mt-1 text-[11px] font-medium text-[#087F78]">
-              Next window bookable: {stats.futureBookableCapacity} place(s)
+              {stats.availabilityDegraded &&
+              stats.degradedAvailabilityCenters === stats.totalCenters
+                ? "Next window preview degraded — retry shortly"
+                : `Next window bookable: ${stats.futureBookableCapacity} place(s)`}
               {stats.centersWithStaffingShortage > 0
                 ? ` · ${stats.centersWithStaffingShortage} staffing-limited`
+                : ""}
+              {stats.degradedAvailabilityCenters > 0 &&
+              stats.degradedAvailabilityCenters < stats.totalCenters
+                ? ` · ${stats.degradedAvailabilityCenters} preview degraded`
                 : ""}
             </p>
           </CardContent>
@@ -294,12 +320,26 @@ export default function ProviderDashboardPage() {
                     </p>
                     <p className="text-xs text-slate-500">
                       {c.physicalFreeSpaces} unoccupied · Next window:{" "}
-                      <span className="font-semibold text-slate-700 dark:text-foreground">
-                        {c.futureAvailability.status === "AVAILABLE"
-                          ? `${c.futureAvailability.bookablePlaces} bookable`
-                          : c.futureAvailability.status.replace(/_/g, " ")}
-                      </span>
+                      {c.futureAvailability.status === "ERROR" ||
+                      c.futureAvailability.degraded ? (
+                        <Badge variant="destructive" className="ml-1 text-[10px]">
+                          Availability error
+                        </Badge>
+                      ) : (
+                        <span className="font-semibold text-slate-700 dark:text-foreground">
+                          {c.futureAvailability.status === "AVAILABLE"
+                            ? `${c.futureAvailability.bookablePlaces} bookable`
+                            : c.futureAvailability.status.replace(/_/g, " ")}
+                        </span>
+                      )}
                     </p>
+                    {(c.futureAvailability.status === "ERROR" ||
+                      c.futureAvailability.degraded) &&
+                      c.futureAvailability.diagnosticMessage && (
+                        <p className="mt-1 max-w-xs text-[11px] text-red-600 dark:text-red-400">
+                          {c.futureAvailability.diagnosticMessage}
+                        </p>
+                      )}
                   </div>
                 </div>
               ))

@@ -42,23 +42,49 @@ export default function ProviderSettingsPage() {
   );
   const [overnightVerified, setOvernightVerified] = useState(false);
 
+  const applyPolicyToForm = (
+    p: {
+      currency: string;
+      hourlyRate: string;
+      fullDayRate: string;
+      overnightRate: string;
+      cancellationCutoffMinutes: number;
+      modificationCutoffMinutes: number;
+      holdDurationMinutes: number;
+      staffingAssignmentMode: string;
+      overnightSafetyPolicyVerified: boolean;
+    } | null
+  ) => {
+    if (p) {
+      setCurrency(p.currency);
+      setHourlyRate(p.hourlyRate);
+      setFullDayRate(p.fullDayRate);
+      setOvernightRate(p.overnightRate);
+      setCancellationCutoffMinutes(String(p.cancellationCutoffMinutes));
+      setModificationCutoffMinutes(String(p.modificationCutoffMinutes));
+      setHoldDurationMinutes(String(p.holdDurationMinutes));
+      setStaffingMode(p.staffingAssignmentMode);
+      setOvernightVerified(p.overnightSafetyPolicyVerified);
+    } else {
+      setCurrency("USD");
+      setHourlyRate("25.00");
+      setFullDayRate("150.00");
+      setOvernightRate("210.00");
+      setCancellationCutoffMinutes("120");
+      setModificationCutoffMinutes("120");
+      setHoldDurationMinutes("15");
+      setStaffingMode("ROSTER_RATIO_WITH_OPTIONAL_NAMED");
+      setOvernightVerified(false);
+    }
+  };
+
   const hydratePolicy = async (centerId: string) => {
     if (!centerId) return;
     setError(null);
+    setFeedback(null);
     try {
       const res = await providerCentersApi.getAvailabilityBundle(centerId);
-      const p = res.data.policy;
-      if (p) {
-        setCurrency(p.currency);
-        setHourlyRate(p.hourlyRate);
-        setFullDayRate(p.fullDayRate);
-        setOvernightRate(p.overnightRate);
-        setCancellationCutoffMinutes(String(p.cancellationCutoffMinutes));
-        setModificationCutoffMinutes(String(p.modificationCutoffMinutes));
-        setHoldDurationMinutes(String(p.holdDurationMinutes));
-        setStaffingMode(p.staffingAssignmentMode);
-        setOvernightVerified(p.overnightSafetyPolicyVerified);
-      }
+      applyPolicyToForm(res.data.policy);
     } catch (err) {
       setError(extractProviderApiError(err));
     }
@@ -108,14 +134,32 @@ export default function ProviderSettingsPage() {
     setError(null);
     setFeedback(null);
     try {
+      const parsedCancelCutoff = Number(cancellationCutoffMinutes);
+      const parsedModCutoff = Number(modificationCutoffMinutes);
+      const parsedHoldDuration = Number(holdDurationMinutes);
       await providerCentersApi.saveBookingPolicy(selectedCenterId, {
         currency: currency.trim().toUpperCase(),
         hourlyRate,
         fullDayRate,
         overnightRate,
-        cancellationCutoffMinutes: Number(cancellationCutoffMinutes) || 120,
-        modificationCutoffMinutes: Number(modificationCutoffMinutes) || 120,
-        holdDurationMinutes: Number(holdDurationMinutes) || 15,
+        cancellationCutoffMinutes:
+          cancellationCutoffMinutes.trim() !== "" &&
+          Number.isInteger(parsedCancelCutoff) &&
+          parsedCancelCutoff >= 0
+            ? parsedCancelCutoff
+            : 120,
+        modificationCutoffMinutes:
+          modificationCutoffMinutes.trim() !== "" &&
+          Number.isInteger(parsedModCutoff) &&
+          parsedModCutoff >= 0
+            ? parsedModCutoff
+            : 120,
+        holdDurationMinutes:
+          holdDurationMinutes.trim() !== "" &&
+          Number.isInteger(parsedHoldDuration) &&
+          parsedHoldDuration >= 5
+            ? parsedHoldDuration
+            : 15,
         staffingAssignmentMode: staffingMode,
       });
       setFeedback("Centre booking policy updated.");

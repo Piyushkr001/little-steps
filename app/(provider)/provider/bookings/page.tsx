@@ -182,13 +182,23 @@ function ProviderBookingsContent() {
   const handleReschedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rescheduleTarget || actionReason.trim().length < 5) return;
-    setBusyId(rescheduleTarget.id);
     setError(null);
     setFeedback(null);
+    const startDate = new Date(newStart);
+    const endDate = new Date(newEnd);
+    if (
+      Number.isNaN(startDate.getTime()) ||
+      Number.isNaN(endDate.getTime()) ||
+      endDate <= startDate
+    ) {
+      setError("Rescheduled end time must be strictly after start time.");
+      return;
+    }
+    setBusyId(rescheduleTarget.id);
     try {
       await providerBookingsApi.reschedule(rescheduleTarget.id, {
-        newStartTime: new Date(newStart).toISOString(),
-        newEndTime: new Date(newEnd).toISOString(),
+        newStartTime: startDate.toISOString(),
+        newEndTime: endDate.toISOString(),
         reason: actionReason.trim(),
       });
       setFeedback(
@@ -251,7 +261,7 @@ function ProviderBookingsContent() {
       {/* Filters */}
       <Card className="rounded-2xl border-[#d7ece8]">
         <CardContent className="flex flex-wrap items-center gap-3 pt-5">
-          <div className="relative min-w-[200px] flex-1">
+          <div className="relative min-w-50 flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
             <Input
               placeholder="Search reference, child, parent, centre..."

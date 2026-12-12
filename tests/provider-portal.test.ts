@@ -24,6 +24,7 @@ import {
   providerVerifications,
   userRoles,
   users,
+  verificationDocuments,
 } from "../config/schema";
 import {
   evaluateTrackedFilesForHygiene,
@@ -39,6 +40,7 @@ import {
 import { setBookingEmailInterceptorForTests } from "../server/services/booking-notifications.service";
 import { setProviderOtpMailInterceptorForTests } from "../server/mail/provider-otp.mail";
 import {
+  extractTrustedClientIp,
   resetAllRateLimitsForTests,
   setRateLimitBackendForTests,
 } from "../server/middleware/rate-limit";
@@ -65,11 +67,17 @@ import {
   upsertCenterCapacityRules,
 } from "../server/services/capacity.service";
 import {
+  checkCenterAvailability,
+  getCenterCapacityOverview,
+} from "../server/services/availability.service";
+import {
   getProviderDashboard,
+  setProviderDashboardAvailabilityHooksForTests,
   toScopedProviderActor,
 } from "../server/services/provider-portal.service";
 import {
   issueProviderOtpChallenge,
+  setProviderAuthAuditHookForTests,
   verifyProviderOtpAndCreateSession,
 } from "../server/services/provider-auth.service";
 import { isProviderActor } from "../server/security/operation-actor";
@@ -2775,15 +2783,390 @@ async function runProviderPortalSuite() {
       );
     }
 
+    // =========================================================================
+    // PA11: Explicit Availability Failure Diagnostics & Multi-Centre Isolation (Phase 4.2 Priority 1)
+    // =========================================================================
+    console.log("PA11. Explicit Availability Failure Diagnostics & Multi-Centre Degraded Isolation...");
+
+    // 1. Verify healthy/unavailability outcomes carry explicit outcome + degraded: false
+    assert.equal(a1Overview.futureAvailability.outcome, "UNAVAILABLE");
+    assert.equal(a1Overview.futureAvailability.degraded, false);
+    assert.equal(a1Overview.futureAvailability.diagnosticCode, null);
+    assert.equal(a2Overview.futureAvailability.outcome, "UNAVAILABLE");
+    assert.equal(a2Overview.futureAvailability.degraded, false);
+    assert.equal(richDash.stats.availabilityDegraded, false);
+    assert.equal(richDash.stats.degradedAvailabilityCenters, 0);
+
+    // 2. Database query failure in getCenterCapacityOverview -> explicit ERROR, sanitized message (no DB leak!)
+    setProviderDashboardAvailabilityHooksForTests({
+      getCenterCapacityOverview: async () => {
+        throw new Error(
+          "FATAL: password authentication failed for postgresql://secret_user:topsecret@db.internal:5432/prod"
+        );
+      },
+    });
+    const dbFailDash = await getProviderDashboard(provADashSession, {
+      now: tzRefNow,
+      availabilityWindowStart: bookingStart,
+      availabilityWindowEnd: bookingEnd,
+    });
+    assert.equal(dbFailDash.stats.availabilityDegraded, true);
+    assert.equal(dbFailDash.stats.degradedAvailabilityCenters, 2);
+    assert.equal(
+      dbFailDash.pendingActions.some(
+        (a) => a.type === "AVAILABILITY_CHECK_DEGRADED"
+      ),
+      true,
+      "Degraded dashboard must surface an AVAILABILITY_CHECK_DEGRADED pending action"
+    );
+    for (const cOverview of dbFailDash.centersOverview) {
+      assert.equal(cOverview.futureAvailability.status, "ERROR");
+      assert.equal(cOverview.futureAvailability.outcome, "ERROR");
+      assert.equal(cOverview.futureAvailability.degraded, true);
+      assert.equal(
+        cOverview.futureAvailability.diagnosticCode,
+        "CAPACITY_OVERVIEW_FAILED"
+      );
+      assert.ok(cOverview.futureAvailability.diagnosticMessage);
+      assert.equal(cOverview.futureAvailability.bookablePlaces, 0);
+    }
+    const serializedDbFail = JSON.stringify(dbFailDash);
+    assert.equal(
+      serializedDbFail.includes("secret_user") ||
+        serializedDbFail.includes("topsecret") ||
+        serializedDbFail.includes("db.internal"),
+      false,
+      "Raw database connection strings or credentials must NEVER leak into dashboard JSON"
+    );
+
+    // 3. Multi-centre partial failure: Centre A2 throws in checkCenterAvailability while Centre A1 succeeds
+    // Use `now` 24h before `bookingStart` so Centre A1 (whose PA10 booking completed) is legitimately AVAILABLE!
+    const validPreBookingNow = new Date(bookingStart.getTime() - 24 * 3600_000);
+    setProviderDashboardAvailabilityHooksForTests({
+      getCenterCapacityOverview,
+      checkCenterAvailability: async (input) => {
+        if (input.centerId === centerA2Id) {
+          throw new Error("Unexpected internal availability query timeout");
+        }
+        return checkCenterAvailability(input);
+      },
+    });
+    const partialFailDash = await getProviderDashboard(provADashSession, {
+      now: validPreBookingNow,
+      availabilityWindowStart: bookingStart,
+      availabilityWindowEnd: bookingEnd,
+    });
+    assert.equal(partialFailDash.stats.availabilityDegraded, true);
+    assert.equal(partialFailDash.stats.degradedAvailabilityCenters, 1);
+    const pA1 = partialFailDash.centersOverview.find((c) => c.id === centerAId)!;
+    const pA2 = partialFailDash.centersOverview.find((c) => c.id === centerA2Id)!;
+    assert.equal(pA1.futureAvailability.degraded, false);
+    assert.equal(pA1.futureAvailability.outcome, "AVAILABLE");
+    assert.equal(pA1.futureAvailability.status, "AVAILABLE");
+    assert.ok(pA1.futureAvailability.bookablePlaces >= 1);
+    assert.equal(pA2.futureAvailability.degraded, true);
+    assert.equal(pA2.futureAvailability.outcome, "ERROR");
+    assert.equal(pA2.futureAvailability.status, "ERROR");
+    assert.equal(
+      pA2.futureAvailability.diagnosticCode,
+      "AVAILABILITY_EVALUATION_FAILED"
+    );
+
+    // 4. Incomplete setup centre stays SETUP_INCOMPLETE (distinct from UNAVAILABLE and ERROR)
+    const setupIncompleteCenterId = crypto.randomUUID();
+    await mem.db.insert(centers).values({
+      id: setupIncompleteCenterId,
+      providerId: providerAId,
+      name: "Sunrise Unconfigured Annex",
+      slug: "sunrise-unconfigured-annex",
+      address: "99 Annex Rd",
+      city: "Bengaluru",
+      state: "KA",
+      postalCode: "560001",
+      phone: "+91-9999999999",
+      email: "annex@sunrisedaycare.test",
+      ageGroupsSupported: [],
+      operatingHours: {},
+      timezone: null,
+      approvedCapacity: 8,
+      hourlyRate: "20.00",
+      dailyRate: "120.00",
+      verificationStatus: "APPROVED",
+      listingStatus: "ACTIVE",
+    });
+    setProviderDashboardAvailabilityHooksForTests(null);
+    const withSetupCenterDash = await getProviderDashboard(provADashSession, {
+      now: tzRefNow,
+      availabilityWindowStart: bookingStart,
+      availabilityWindowEnd: bookingEnd,
+    });
+    const annexOverview = withSetupCenterDash.centersOverview.find(
+      (c) => c.id === setupIncompleteCenterId
+    )!;
+    assert.equal(annexOverview.futureAvailability.status, "SETUP_INCOMPLETE");
+    assert.equal(annexOverview.futureAvailability.outcome, "SETUP_INCOMPLETE");
+    assert.equal(annexOverview.futureAvailability.degraded, false);
+    assert.equal(annexOverview.futureAvailability.diagnosticCode, null);
+
+    // 5. Authoritative transactional booking engine STILL rejects booking on staffing-shortage Centre A2
+    // even if dashboard preview hooks previously returned degraded ERROR!
+    await assert.rejects(
+      () =>
+        createBooking({
+          parentId: parentUserId,
+          childId: childAId,
+          centerId: centerA2Id,
+          careType: "HOURLY",
+          startTime: bookingStart,
+          endTime: bookingEnd,
+          admin: toScopedProviderActor(provADashSession),
+          actingProviderId: providerAId,
+        }),
+      (err: unknown) =>
+        (err as { statusCode?: number }).statusCode === 409 ||
+        (err as { statusCode?: number }).statusCode === 400
+    );
+
+    // Remove temporary annex centre so later assertions stay clean
+    const centerRowsRef = mem.tables.get(centers)!;
+    const annexIdx = centerRowsRef.findIndex((c) => c.id === setupIncompleteCenterId);
+    if (annexIdx >= 0) centerRowsRef.splice(annexIdx, 1);
+
+    // =========================================================================
+    // PA12: Provider OTP Delivery & Audit Persistence Fault Isolation (Phase 4.2 Priority 2)
+    // =========================================================================
+    console.log("PA12. Provider OTP Delivery & Audit Persistence Fault Isolation...");
+    resetAllRateLimitsForTests();
+    for (const c of mem.tables.get(providerOtpChallenges)!) {
+      if (c.userId === providerAUserId) c.invalidatedAt = new Date();
+    }
+
+    // 1. Audit write fails AFTER successful SMTP delivery -> MUST still succeed, send exactly 1 email, NOT invalidate OTP
+    let deliveredAfterAuditFailCount = 0;
+    let deliveredAfterAuditFailCode = "";
+    const loggedErrorLines: string[] = [];
+    const origConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      loggedErrorLines.push(args.map((a) => String(a)).join(" "));
+    };
+    try {
+      setProviderOtpMailInterceptorForTests(async (payload) => {
+        deliveredAfterAuditFailCount++;
+        deliveredAfterAuditFailCode = payload.otpCode;
+      });
+      setProviderAuthAuditHookForTests(async () => {
+        throw new Error("Simulated audit_logs write outage");
+      });
+
+      const issuedDuringAuditOutage = await issueProviderOtpChallenge({
+        email: "alice@sunrisedaycare.test",
+        ipAddress: "10.10.0.88",
+      });
+      assert.equal(issuedDuringAuditOutage.email, "alice@sunrisedaycare.test");
+      assert.equal(
+        deliveredAfterAuditFailCount,
+        1,
+        "Successful SMTP delivery followed by audit failure must send strictly 1 email"
+      );
+      assert.match(deliveredAfterAuditFailCode, /^\d{6}$/);
+
+      // Challenge must still be active and verifiable even while login audit also fails!
+      const verifiedDuringAuditOutage = await verifyProviderOtpAndCreateSession({
+        email: "alice@sunrisedaycare.test",
+        otp: deliveredAfterAuditFailCode,
+        ipAddress: "10.10.0.88",
+      });
+      assert.equal(verifiedDuringAuditOutage.provider.providerId, providerAId);
+      assert.ok(verifiedDuringAuditOutage.sessionToken.length >= 32);
+
+      // Replay of same OTP MUST still fail
+      await assert.rejects(
+        () =>
+          verifyProviderOtpAndCreateSession({
+            email: "alice@sunrisedaycare.test",
+            otp: deliveredAfterAuditFailCode,
+          }),
+        (err: unknown) =>
+          (err as { code?: string }).code === "OTP_NOT_FOUND" ||
+          (err as { code?: string }).code === "OTP_ALREADY_CONSUMED"
+      );
+
+      // 2. Audit write fails AFTER SMTP delivery failure -> MUST still invalidate challenge & throw original SMTP error
+      setProviderOtpMailInterceptorForTests(async () => {
+        throw new Error("SMTP_DOWN_421_TEST");
+      });
+      await assert.rejects(
+        () =>
+          issueProviderOtpChallenge({
+            email: "alice@sunrisedaycare.test",
+            ipAddress: "10.10.0.88",
+          }),
+        /SMTP_DOWN_421_TEST/
+      );
+      const activeAfterDualFail = mem.tables
+        .get(providerOtpChallenges)!
+        .filter(
+          (c) =>
+            c.userId === providerAUserId &&
+            !c.consumedAt &&
+            !c.invalidatedAt
+        );
+      assert.equal(
+        activeAfterDualFail.length,
+        0,
+        "Challenge must be invalidated when SMTP fails even if audit write also fails"
+      );
+
+      // 3. Subsequent valid OTP request succeeds immediately (no cooldown lock from failed SMTP)
+      let recoveryOtpCode = "";
+      setProviderOtpMailInterceptorForTests(async (payload) => {
+        recoveryOtpCode = payload.otpCode;
+      });
+      const recoveredIssue = await issueProviderOtpChallenge({
+        email: "alice@sunrisedaycare.test",
+        ipAddress: "10.10.0.88",
+      });
+      assert.equal(recoveredIssue.email, "alice@sunrisedaycare.test");
+
+      // 4. Failed OTP attempt lockout commits durably even while audit write throws!
+      const wrongCode = recoveryOtpCode === "123456" ? "654321" : "123456";
+      for (let i = 1; i <= 4; i++) {
+        await assert.rejects(
+          () =>
+            verifyProviderOtpAndCreateSession({
+              email: "alice@sunrisedaycare.test",
+              otp: wrongCode,
+            }),
+          (err: unknown) => (err as { code?: string }).code === "INVALID_OTP"
+        );
+      }
+      await assert.rejects(
+        () =>
+          verifyProviderOtpAndCreateSession({
+            email: "alice@sunrisedaycare.test",
+            otp: wrongCode,
+          }),
+        (err: unknown) =>
+          (err as { code?: string }).code === "OTP_MAX_ATTEMPTS_EXCEEDED"
+      );
+
+      // 5. Verify zero plaintext OTP codes ever appeared in server error logs!
+      const combinedLogs = loggedErrorLines.join("\n");
+      assert.equal(
+        combinedLogs.includes(deliveredAfterAuditFailCode) ||
+          combinedLogs.includes(recoveryOtpCode),
+        false,
+        "Plaintext OTP codes must NEVER be logged during audit or SMTP failures"
+      );
+    } finally {
+      console.error = origConsoleError;
+      setProviderAuthAuditHookForTests(null);
+      setProviderOtpMailInterceptorForTests(async (payload) => {
+        capturedOtps.set(payload.toEmail, payload.otpCode);
+      });
+    }
+
+    // =========================================================================
+    // PA13: Cross-Provider Document Isolation, Admin Endpoint Denial & Proxy IP Extraction (Priorities 3 & 6)
+    // =========================================================================
+    console.log("PA13. Cross-Provider Document Isolation, Admin Portal Denial & Proxy IP Safety...");
+    const docBId = crypto.randomUUID();
+    await mem.db.insert(verificationDocuments).values({
+      id: docBId,
+      providerId: providerBId,
+      documentCategory: "PROVIDER_LICENSE",
+      documentType: "STATE_LICENSE",
+      documentTitle: "Provider B Private License",
+      originalFileName: "provider-b-secret-license.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 2048,
+      checksumSha256: "a".repeat(64),
+      storageReference: "s3-private://verification-documents/2026/12/provider-b-secret.pdf",
+      status: "APPROVED",
+      malwareScanStatus: "CLEAN",
+    });
+
+    // Provider A's profile must NOT leak Provider B's verification documents
+    const profARes = await callProvider({
+      method: "GET",
+      path: "/profile",
+      headers: { host: "localhost:3000" },
+      cookies: providerCookies(provAFresh.sessionCookie, provAFresh.csrfCookie),
+    });
+    assert.equal(profARes.status, 200);
+    const profADocs = (
+      profARes.body.data as { documents: Array<{ id: string }> }
+    ).documents;
+    assert.equal(
+      profADocs.some((d) => d.id === docBId),
+      false,
+      "Provider A profile must never include Provider B verification documents"
+    );
+
+    // Provider A session cookies MUST be rejected by Admin Portal endpoints (including verification documents)
+    const adminDocsAttempt = await dispatchAdminApiRequest({
+      method: "GET",
+      segments: ["verification-documents", docBId],
+      query: {},
+      body: undefined,
+      headers: { host: "localhost:3000" },
+      cookies: {
+        [PROVIDER_SESSION_COOKIE_NAME]: provAFresh.sessionCookie,
+        [ADMIN_SESSION_COOKIE_NAME]: provAFresh.sessionCookie,
+      },
+      ipAddress: "10.10.0.91",
+      userAgent: "ProviderCrossPortalTest",
+    });
+    assert.equal(
+      adminDocsAttempt.status,
+      401,
+      "Provider session token must never authenticate against Admin document routes"
+    );
+
+    // Proxy client IP handling: untrusted x-forwarded-for ignored by default; Vercel header trusted when VERCEL=1
+    const origVercel = process.env.VERCEL;
+    const origTrustProxy = process.env.TRUST_PROXY;
+    try {
+      delete process.env.VERCEL;
+      process.env.TRUST_PROXY = "false";
+      assert.equal(
+        extractTrustedClientIp(
+          { "x-forwarded-for": "203.0.113.55, 198.51.100.1" },
+          "10.0.0.1"
+        ),
+        "10.0.0.1",
+        "Untrusted X-Forwarded-For must be ignored when TRUST_PROXY=false"
+      );
+      process.env.VERCEL = "1";
+      assert.equal(
+        extractTrustedClientIp(
+          { "x-vercel-forwarded-for": "198.51.100.42" },
+          "10.0.0.1"
+        ),
+        "198.51.100.42",
+        "Vercel x-vercel-forwarded-for must be honored when VERCEL=1"
+      );
+    } finally {
+      if (origVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = origVercel;
+      if (origTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = origTrustProxy;
+    }
+
     console.log("  ✓ PA6 Private-storage .gitignore & repo hygiene guard verified");
     console.log("  ✓ PA7 OperationActor true PROVIDER role & 7 admin-only privilege blocks verified");
     console.log("  ✓ PA8 Concurrent OTP bursts (5x), concurrent verify & SMTP rollback verified");
     console.log("  ✓ PA9 Dashboard SQL aggregates, 15 unread total, occupancy vs future availability & IST daily count verified");
     console.log("  ✓ PA10 Check-in/out ID mismatch blocks & 15 runtime API query/body validation cases verified");
+    console.log("  ✓ PA11 Explicit availability ERROR/SETUP_INCOMPLETE/UNAVAILABLE diagnostics & multi-centre isolation verified");
+    console.log("  ✓ PA12 OTP delivery & audit fault isolation (post-SMTP audit failure, dual failure, durable lockout, zero OTP log leaks) verified");
+    console.log("  ✓ PA13 Cross-provider document isolation, admin portal denial & proxy client IP handling verified");
     console.log("==================================================================");
-    console.log("ALL PHASE 4 PROVIDER PORTAL TESTS PASSED.");
+    console.log("ALL PHASE 4 / 4.1 / 4.2 PROVIDER PORTAL TESTS PASSED.");
     console.log("==================================================================");
   } finally {
+    setProviderDashboardAvailabilityHooksForTests(null);
+    setProviderAuthAuditHookForTests(null);
     setProviderOtpMailInterceptorForTests(null);
     setBookingEmailInterceptorForTests(null);
     setDatabaseInstanceForTests(null);

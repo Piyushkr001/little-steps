@@ -242,7 +242,7 @@ export async function createBooking(params: {
   caregiverIds?: string[];
   actingProviderId?: string | null;
   actingParentId?: string | null;
-  admin: AuthenticatedAdmin;
+  admin: OperationalCaller;
   ipAddress?: string;
   userAgent?: string;
 }) {
@@ -258,6 +258,15 @@ export async function createBooking(params: {
     );
   }
 
+  const actorCtx = resolveOperationActorContext(
+    params.admin,
+    params.actingProviderId
+  );
+  const effectiveActingProviderId =
+    actorCtx.actorType === "PROVIDER"
+      ? actorCtx.providerId
+      : (params.actingProviderId ?? null);
+
   const careType = normalizeCareType(params.careType);
   const sortedCaregiverIds = Array.from(
     new Set((params.caregiverIds ?? []).filter(Boolean))
@@ -267,9 +276,9 @@ export async function createBooking(params: {
     actorScope,
     providerId: scopedProviderId,
   } = resolveAuthenticatedActorIdentity({
-    authenticatedUserId: params.admin.id,
+    authenticatedUserId: actorCtx.userId,
     actingParentId: params.actingParentId,
-    actingProviderId: params.actingProviderId,
+    actingProviderId: effectiveActingProviderId,
   });
 
   const txResult = await db.transaction(async (tx) => {
@@ -314,7 +323,7 @@ export async function createBooking(params: {
         parentId: params.parentId,
         childId: params.childId,
         centerId: params.centerId,
-        actingProviderId: params.actingProviderId,
+        actingProviderId: effectiveActingProviderId,
         actingParentId: params.actingParentId,
       },
       tx
@@ -463,8 +472,8 @@ export async function createBooking(params: {
 
     await recordAdminAuditLog(
       {
-        adminUserId: params.admin.id,
-        adminEmail: params.admin.email,
+        adminUserId: actorCtx.userId,
+        adminEmail: actorCtx.email,
         action: params.confirmImmediately
           ? "BOOKING_CREATED_AND_CONFIRMED"
           : "BOOKING_CREATED",
@@ -472,6 +481,7 @@ export async function createBooking(params: {
         entityId: created.id,
         summary: `Created ${careType} booking ${bookingReference} (${initialStatus}) for ${center.name}`,
         newState: {
+          ...actorCtx.auditFields,
           bookingReference,
           centerId: center.id,
           careType,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import {
   closeDatabasePool,
   db,
@@ -42,9 +42,13 @@ import { setProviderOtpMailInterceptorForTests } from "../server/mail/provider-o
 import { setRateLimitBackendForTests } from "../server/middleware/rate-limit";
 import {
   issueProviderOtpChallenge,
+  setProviderAuthAuditHookForTests,
   verifyProviderOtpAndCreateSession,
 } from "../server/services/provider-auth.service";
-import { getProviderDashboard } from "../server/services/provider-portal.service";
+import {
+  getProviderDashboard,
+  setProviderDashboardAvailabilityHooksForTests,
+} from "../server/services/provider-portal.service";
 import { dispatchProviderApiRequest } from "../server/provider-dispatcher";
 import {
   PROVIDER_CSRF_COOKIE_NAME,
@@ -1768,15 +1772,153 @@ async function runCapacityConcurrencyPgSuite() {
     assert.equal(pgCenterOverview.futureAvailability.status, "FULLY_BOOKED");
     assert.equal(pgCenterOverview.futureAvailability.bookablePlaces, 0);
 
-    // Clean up PG-P bulk notifications before exit
+    // Clean up PG-P bulk notifications before PG-Q
     await db
       .delete(notifications)
       .where(eq(notifications.recipientUserId, ownerUser!.id));
 
+    // =========================================================================
+    // PG-Q. Real PostgreSQL Phase 4.2 — OTP Audit Fault Isolation & Degraded Availability
+    // =========================================================================
+    console.log(
+      "PG-Q. Real PostgreSQL OTP Audit Fault Isolation (Post-SMTP, Dual Fail, Durable Lockout) & Degraded Availability..."
+    );
+    // Invalidate previous active OTPs for clean PG-Q run
+    await db
+      .update(providerOtpChallenges)
+      .set({ invalidatedAt: new Date() })
+      .where(eq(providerOtpChallenges.userId, ownerUser!.id));
+
+    let pgQEmailCount = 0;
+    let pgQCapturedOtp = "";
+    setProviderOtpMailInterceptorForTests(async (payload) => {
+      pgQEmailCount++;
+      pgQCapturedOtp = payload.otpCode;
+    });
+    setProviderAuthAuditHookForTests(async () => {
+      throw new Error("Simulated PG audit table outage");
+    });
+
+    // 1. Audit write fails AFTER successful SMTP delivery on real PostgreSQL
+    const pgQIssued = await issueProviderOtpChallenge({
+      email: ownerUser!.email,
+    });
+    assert.equal(pgQIssued.email, ownerUser!.email);
+    assert.equal(pgQEmailCount, 1, "Must send strictly 1 OTP email even when post-SMTP audit fails");
+
+    const pgQVerified = await verifyProviderOtpAndCreateSession({
+      email: ownerUser!.email,
+      otp: pgQCapturedOtp,
+    });
+    assert.equal(pgQVerified.provider.providerId, provider!.id);
+
+    // 2. Audit write fails AFTER SMTP failure -> PG challenge still invalidated, retry succeeds immediately
+    setProviderOtpMailInterceptorForTests(async () => {
+      throw new Error("Simulated PG SMTP failure during audit outage");
+    });
+    await assert.rejects(
+      () => issueProviderOtpChallenge({ email: ownerUser!.email }),
+      /Simulated PG SMTP failure during audit outage/
+    );
+    const activeAfterPgDualFail = await db
+      .select()
+      .from(providerOtpChallenges)
+      .where(
+        and(
+          eq(providerOtpChallenges.userId, ownerUser!.id),
+          isNull(providerOtpChallenges.consumedAt),
+          isNull(providerOtpChallenges.invalidatedAt)
+        )
+      );
+    assert.equal(
+      activeAfterPgDualFail.length,
+      0,
+      "Real PG challenge must be invalidated on SMTP failure even when audit write also fails"
+    );
+
+    // 3. Recovery issuance + durable 5-attempt lockout on real PG despite audit failures
+    let pgQRecoveryOtp = "";
+    setProviderOtpMailInterceptorForTests(async (payload) => {
+      pgQRecoveryOtp = payload.otpCode;
+    });
+    await issueProviderOtpChallenge({ email: ownerUser!.email });
+    const wrongPgQ = pgQRecoveryOtp === "111111" ? "222222" : "111111";
+    for (let i = 1; i <= 4; i++) {
+      await assert.rejects(
+        () =>
+          verifyProviderOtpAndCreateSession({
+            email: ownerUser!.email,
+            otp: wrongPgQ,
+          }),
+        (err: unknown) => (err as { code?: string }).code === "INVALID_OTP"
+      );
+    }
+    await assert.rejects(
+      () =>
+        verifyProviderOtpAndCreateSession({
+          email: ownerUser!.email,
+          otp: wrongPgQ,
+        }),
+      (err: unknown) =>
+        (err as { code?: string }).code === "OTP_MAX_ATTEMPTS_EXCEEDED"
+    );
+    setProviderAuthAuditHookForTests(null);
+
+    // 4. Degraded dashboard availability on real PostgreSQL (multi-centre partial failure isolation:
+    //    only `center.id` throws while sibling centres remain unaffected and non-degraded!)
+    setProviderDashboardAvailabilityHooksForTests({
+      checkCenterAvailability: async (input) => {
+        if (input.centerId === center!.id) {
+          throw new Error("Simulated PG availability service outage");
+        }
+        return checkCenterAvailability(input);
+      },
+    });
+    const pgDegradedDash = await getProviderDashboard(
+      {
+        userId: ownerUser!.id,
+        email: ownerUser!.email,
+        name: ownerUser!.name,
+        phone: ownerUser!.phone,
+        status: ownerUser!.status,
+        providerId: provider!.id,
+        organizationName: provider!.organizationName,
+        registrationNumber: provider!.registrationNumber,
+        verificationStatus: provider!.verificationStatus,
+        subscriptionTier: provider!.subscriptionTier,
+        subscriptionActive: provider!.subscriptionActive,
+        isPublished: provider!.isPublished,
+        sessionId: crypto.randomUUID(),
+        csrfToken: "pg-dash-csrf-q",
+        lastLoginAt: null,
+        sessionExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+      {
+        now: t(19, 8),
+        availabilityWindowStart: t(19, 9),
+        availabilityWindowEnd: t(19, 11),
+      }
+    );
+    assert.equal(pgDegradedDash.stats.availabilityDegraded, true);
+    assert.equal(pgDegradedDash.stats.degradedAvailabilityCenters, 1);
+    const pgDegradedCenter = pgDegradedDash.centersOverview.find(
+      (c) => c.id === center!.id
+    )!;
+    assert.equal(pgDegradedCenter.futureAvailability.status, "ERROR");
+    assert.equal(pgDegradedCenter.futureAvailability.outcome, "ERROR");
+    assert.equal(pgDegradedCenter.futureAvailability.degraded, true);
+    assert.equal(
+      pgDegradedCenter.futureAvailability.diagnosticCode,
+      "AVAILABILITY_EVALUATION_FAILED"
+    );
+    setProviderDashboardAvailabilityHooksForTests(null);
+
     console.log("==================================================================");
-    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2, 4 & 4.1 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
+    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2, 4, 4.1 & 4.2 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
     console.log("==================================================================");
   } finally {
+    setProviderDashboardAvailabilityHooksForTests(null);
+    setProviderAuthAuditHookForTests(null);
     setOutboxEmailInterceptorForTests(null);
     setGuardianVerificationMailInterceptorForTests(null);
     setPickupChallengeInterceptorForTests(null);

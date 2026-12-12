@@ -59,6 +59,7 @@ async function runBookingReliabilityMaintenanceSuite() {
   const mem = createPhase3MemoryDb();
   setDatabaseInstanceForTests(mem.db);
   const origMaintSecret = process.env.CRON_MAINTENANCE_SECRET;
+  const origTopCronSecret = process.env.CRON_SECRET;
 
   try {
     const admin = makeTestAdmin();
@@ -390,8 +391,9 @@ async function runBookingReliabilityMaintenanceSuite() {
     console.log("    [PASS] Transactional reconciliation caught post-dry-run closure exception and lost staffing without deleting bookings.");
 
     console.log("RM4. Testing Scheduled Maintenance Auth, Bounded Processing, Expiry Cleanup & Telemetry...");
-    // Missing secret -> 503 fail closed
+    // Missing secret -> 503 fail closed (neither CRON_MAINTENANCE_SECRET nor CRON_SECRET set)
     delete process.env.CRON_MAINTENANCE_SECRET;
+    delete process.env.CRON_SECRET;
     assert.throws(
       () => verifyMaintenanceServiceSecret({ authorization: "Bearer anything" }),
       (err: unknown) =>
@@ -737,6 +739,11 @@ async function runBookingReliabilityMaintenanceSuite() {
       delete process.env.CRON_MAINTENANCE_SECRET;
     } else {
       process.env.CRON_MAINTENANCE_SECRET = origMaintSecret;
+    }
+    if (origTopCronSecret === undefined) {
+      delete process.env.CRON_SECRET;
+    } else {
+      process.env.CRON_SECRET = origTopCronSecret;
     }
   }
 }

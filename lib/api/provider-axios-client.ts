@@ -74,7 +74,8 @@ providerAxiosClient.interceptors.response.use(
       const pathname = window.location.pathname;
       const isAuthPage =
         pathname.startsWith("/provider/login") ||
-        pathname.startsWith("/provider/verify-otp");
+        pathname.startsWith("/provider/verify-otp") ||
+        pathname.startsWith("/provider/register");
       if (pathname.startsWith("/provider") && !isAuthPage) {
         window.location.assign("/provider/login?session=expired");
       }

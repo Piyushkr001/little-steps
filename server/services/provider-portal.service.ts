@@ -68,6 +68,7 @@ import {
   listCaregiverShifts,
   updateCaregiverShift,
 } from "./caregiver-scheduling.service";
+import { sanitizeErrorForServerLog } from "../config/runtime-config";
 import {
   type ProviderOperationActor,
   toProviderOperationActor,
@@ -108,17 +109,29 @@ async function auditCrossTenantDenial(
   resourceId: string,
   ctx?: ProviderRequestContext
 ): Promise<void> {
-  await recordAdminAuditLog({
-    adminUserId: provider.userId,
-    adminEmail: provider.email,
-    action: "UNAUTHORIZED_PROVIDER_ACCESS_ATTEMPT",
-    entityType: resourceType,
-    entityId: resourceId,
-    summary: `Blocked cross-provider access attempt by ${provider.organizationName} (${provider.providerId}) on ${resourceType} ${resourceId}.`,
-    outcome: "DENIED",
-    ipAddress: ctx?.ipAddress,
-    userAgent: ctx?.userAgent,
-  }).catch(() => null);
+  try {
+    await recordAdminAuditLog({
+      adminUserId: provider.userId,
+      adminEmail: provider.email,
+      action: "UNAUTHORIZED_PROVIDER_ACCESS_ATTEMPT",
+      entityType: resourceType,
+      entityId: resourceId,
+      summary: `Blocked cross-provider access attempt by ${provider.organizationName} (${provider.providerId}) on ${resourceType} ${resourceId}.`,
+      outcome: "DENIED",
+      newState: {
+        actorType: "PROVIDER",
+        actorRole: "PROVIDER",
+        providerId: provider.providerId,
+      },
+      ipAddress: ctx?.ipAddress,
+      userAgent: ctx?.userAgent,
+    });
+  } catch (err) {
+    console.error(
+      "[ProviderPortal] Cross-tenant audit write failed:",
+      sanitizeErrorForServerLog(err)
+    );
+  }
 }
 
 /**
@@ -465,6 +478,52 @@ function resolveDefaultFutureAvailabilityWindow(now: Date): {
   return { windowStart, windowEnd };
 }
 
+const MAX_CONCURRENT_DASHBOARD_CENTER_EVALS = 4;
+
+const SANITIZED_AVAILABILITY_DEGRADED_MESSAGE =
+  "Future availability could not be verified due to an internal service error. Please retry shortly; live transactional checks remain enforced on all bookings.";
+
+export interface ProviderDashboardAvailabilityHooks {
+  getCenterCapacityOverview?: typeof getCenterCapacityOverview;
+  checkCenterAvailability?: typeof checkCenterAvailability;
+}
+
+let testDashboardAvailabilityHooks: ProviderDashboardAvailabilityHooks | null =
+  null;
+
+export function setProviderDashboardAvailabilityHooksForTests(
+  hooks: ProviderDashboardAvailabilityHooks | null
+): void {
+  if (process.env.NODE_ENV === "production" && hooks !== null) {
+    throw new Error(
+      "SECURITY_VIOLATION: Dashboard availability test hooks are prohibited in production."
+    );
+  }
+  testDashboardAvailabilityHooks = hooks;
+}
+
+async function mapWithConcurrencyLimit<T, R>(
+  items: T[],
+  concurrencyLimit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  const runnerCount = Math.min(Math.max(1, concurrencyLimit), items.length);
+  await Promise.all(
+    Array.from({ length: runnerCount }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++;
+        results[index] = await worker(items[index]!, index);
+      }
+    })
+  );
+
+  return results;
+}
+
 async function computeAuthoritativeCenterFutureAvailability(params: {
   center: {
     id: string;
@@ -511,20 +570,55 @@ async function computeAuthoritativeCenterFutureAvailability(params: {
       remainingReservedCapacity: 0,
       bookablePlaces: 0,
       staffingShortage: false,
+      outcome: "SETUP_INCOMPLETE",
       status: "SETUP_INCOMPLETE",
+      degraded: false,
+      diagnosticCode: null,
+      diagnosticMessage: null,
       reasons,
     };
   }
 
-  const utilization = await getCenterCapacityOverview({
-    centerId: center.id,
-    startTime: windowStart,
-    endTime: windowEnd,
-  });
+  const capacityOverviewFn =
+    (process.env.NODE_ENV !== "production" &&
+      testDashboardAvailabilityHooks?.getCenterCapacityOverview) ||
+    getCenterCapacityOverview;
+  const availabilityCheckFn =
+    (process.env.NODE_ENV !== "production" &&
+      testDashboardAvailabilityHooks?.checkCenterAvailability) ||
+    checkCenterAvailability;
 
-  const groupChecks = await Promise.all(
+  let utilization: Awaited<ReturnType<typeof getCenterCapacityOverview>>;
+  try {
+    utilization = await capacityOverviewFn({
+      centerId: center.id,
+      startTime: windowStart,
+      endTime: windowEnd,
+    });
+  } catch (err) {
+    console.error("[ProviderDashboard] Capacity overview evaluation failed", {
+      centerId: center.id,
+      error: sanitizeErrorForServerLog(err),
+    });
+    return {
+      ...base,
+      effectiveCenterCapacity: center.approvedCapacity,
+      reservedOrHeldPlaces: 0,
+      remainingReservedCapacity: 0,
+      bookablePlaces: 0,
+      staffingShortage: false,
+      outcome: "ERROR",
+      status: "ERROR",
+      degraded: true,
+      diagnosticCode: "CAPACITY_OVERVIEW_FAILED",
+      diagnosticMessage: SANITIZED_AVAILABILITY_DEGRADED_MESSAGE,
+      reasons: [SANITIZED_AVAILABILITY_DEGRADED_MESSAGE],
+    };
+  }
+
+  const settledGroupChecks = await Promise.allSettled(
     activeAgeGroups.map((ageGroup) =>
-      checkCenterAvailability({
+      availabilityCheckFn({
         centerId: center.id,
         startTime: windowStart,
         endTime: windowEnd,
@@ -532,9 +626,43 @@ async function computeAuthoritativeCenterFutureAvailability(params: {
         ageGroup,
         childrenCount: 1,
         now,
-      }).catch(() => null)
+      })
     )
   );
+
+  const failedGroups: string[] = [];
+  const succeededChecks: Array<Awaited<ReturnType<typeof checkCenterAvailability>>> = [];
+
+  settledGroupChecks.forEach((result, idx) => {
+    const ageGroup = activeAgeGroups[idx] ?? `group-${idx}`;
+    if (result.status === "fulfilled") {
+      succeededChecks.push(result.value);
+    } else {
+      failedGroups.push(ageGroup);
+      console.error("[ProviderDashboard] Availability evaluation failed", {
+        centerId: center.id,
+        ageGroup,
+        error: sanitizeErrorForServerLog(result.reason),
+      });
+    }
+  });
+
+  if (failedGroups.length > 0) {
+    return {
+      ...base,
+      effectiveCenterCapacity: utilization.effectiveCenterCapacity,
+      reservedOrHeldPlaces: utilization.peakReservedUnits,
+      remainingReservedCapacity: utilization.remainingReservedCapacity,
+      bookablePlaces: 0,
+      staffingShortage: false,
+      outcome: "ERROR",
+      status: "ERROR",
+      degraded: true,
+      diagnosticCode: "AVAILABILITY_EVALUATION_FAILED",
+      diagnosticMessage: SANITIZED_AVAILABILITY_DEGRADED_MESSAGE,
+      reasons: [SANITIZED_AVAILABILITY_DEGRADED_MESSAGE],
+    };
+  }
 
   let sumBookableAcrossGroups = 0;
   let anyStaffingShortage = false;
@@ -542,8 +670,7 @@ async function computeAuthoritativeCenterFutureAvailability(params: {
   let anyClosedOrHoursBlocked = false;
   const reasonSet = new Set<string>();
 
-  for (const check of groupChecks) {
-    if (!check) continue;
+  for (const check of succeededChecks) {
     if (check.available) {
       sumBookableAcrossGroups += Math.max(0, check.remainingEligibleCapacity);
     } else {
@@ -599,7 +726,11 @@ async function computeAuthoritativeCenterFutureAvailability(params: {
     remainingReservedCapacity: utilization.remainingReservedCapacity,
     bookablePlaces,
     staffingShortage: anyStaffingShortage,
+    outcome: status === "AVAILABLE" ? "AVAILABLE" : "UNAVAILABLE",
     status,
+    degraded: false,
+    diagnosticCode: null,
+    diagnosticMessage: null,
     reasons: Array.from(reasonSet),
   };
 }
@@ -796,9 +927,11 @@ export async function getProviderDashboard(
     }
   }
 
-  // Authoritative per-centre future availability via availability & capacity services
-  const futureAvailabilities = await Promise.all(
-    ownedCenters.map((c) =>
+  // Authoritative per-centre future availability via bounded concurrency
+  const futureAvailabilities = await mapWithConcurrencyLimit(
+    ownedCenters,
+    MAX_CONCURRENT_DASHBOARD_CENTER_EVALS,
+    (c) =>
       computeAuthoritativeCenterFutureAvailability({
         center: c,
         activeAgeGroups: ageGroupsByCenter.get(c.id) ?? [],
@@ -806,7 +939,6 @@ export async function getProviderDashboard(
         windowEnd,
         now,
       })
-    )
   );
 
   let totalApprovedCapacity = 0;
@@ -814,6 +946,7 @@ export async function getProviderDashboard(
   let totalFutureBookableCapacity = 0;
   let centersWithStaffingShortage = 0;
   let fullyBookedCenters = 0;
+  let degradedAvailabilityCenters = 0;
   let centersMissingTimezone = 0;
 
   const centersOverview = ownedCenters.map((c, idx) => {
@@ -822,9 +955,14 @@ export async function getProviderDashboard(
     const futureAvailability = futureAvailabilities[idx]!;
     totalApprovedCapacity += c.approvedCapacity;
     totalCurrentOccupancy += liveOcc;
-    totalFutureBookableCapacity += futureAvailability.bookablePlaces;
+    if (!futureAvailability.degraded) {
+      totalFutureBookableCapacity += futureAvailability.bookablePlaces;
+    }
     if (futureAvailability.staffingShortage) centersWithStaffingShortage++;
     if (futureAvailability.status === "FULLY_BOOKED") fullyBookedCenters++;
+    if (futureAvailability.degraded || futureAvailability.status === "ERROR") {
+      degradedAvailabilityCenters++;
+    }
     if (!isValidIanaTimeZone(c.timezone)) {
       centersMissingTimezone++;
     }
@@ -848,6 +986,16 @@ export async function getProviderDashboard(
   });
 
   const pendingActions: ProviderDashboardData["pendingActions"] = [];
+  if (degradedAvailabilityCenters > 0) {
+    pendingActions.push({
+      type: "AVAILABILITY_CHECK_DEGRADED",
+      title: `Future availability unavailable for ${degradedAvailabilityCenters} centre(s)`,
+      description:
+        "Temporary service error prevented preview calculation. Refresh shortly; live booking confirmations continue to enforce transactional capacity checks.",
+      href: "/provider/availability",
+      severity: "warning",
+    });
+  }
   if (staffingFlaggedBookings > 0) {
     pendingActions.push({
       type: "STAFFING_REASSIGNMENT_REQUIRED",
@@ -924,6 +1072,8 @@ export async function getProviderDashboard(
       },
       centersWithStaffingShortage,
       fullyBookedCenters,
+      degradedAvailabilityCenters,
+      availabilityDegraded: degradedAvailabilityCenters > 0,
       pendingBookingConfirmations,
       staffingFlaggedBookings,
       unreadNotifications,

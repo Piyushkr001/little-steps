@@ -5,7 +5,7 @@ Little Steps is a full-stack childcare operations and verification platform buil
 This repository currently ships:
 
 - Public landing page, navigation bar, and footer
-- Protected Admin Portal (`/admin/*`) with email OTP authentication and HttpOnly session cookies
+- Protected Admin Portal (`/admin/*`) and organization-scoped Provider Portal (`/provider/*`) with email OTP authentication, HttpOnly session cookies, CSRF protection, and role-discriminated `OperationActor` enforcement
 - Granular RBAC permissions for administration, verification, and private document handling
 - Independent provider, centre, and caregiver verification workflows
 - Persistent S3-compatible private verification document storage with SHA-256 integrity verification
@@ -78,6 +78,7 @@ Migrations are stored in `drizzle/` and are **never auto-applied** during applic
 
 | Command | Purpose |
 | --- | --- |
+| `bun run check:hygiene` | Repository hygiene guard rejecting tracked `.private-storage/`, `.env*` secrets, private keys, or verification docs in `public/` |
 | `./node_modules/.bin/tsc --noEmit` | Strict TypeScript type-check |
 | `bun run lint` | ESLint across the repository |
 | `bun run test:admin` | Admin Portal auth, RBAC, verification, expiry, evidence review, HTTP 413 bounds, SMTP & runtime config tests |
@@ -97,8 +98,9 @@ Migrations are stored in `drizzle/` and are **never auto-applied** during applic
 | `bun run test:age-bands` | Phase 3.2 conservative cross-band birthday rejection across eligibility/availability/create/confirm/reschedule & multi-timezone tests |
 | `bun run test:staffing` | Phase 3.2 unified caregiver assignment validator (stricter ratio vs shift cap), break-overlap protection & full-coverage `staffingFlagged` recovery tests |
 | `bun run test:reliability` | Phase 3.2 post-commit outbox fault tolerance, `actor_id -> users.id` idempotency identity, transactional reconciliation revalidation & scheduled maintenance tests |
+| `bun run test:provider` | Phase 4 / 4.1 / 4.2 Provider Portal auth, `OperationActor` isolation, DB-serialized OTP reliability, SQL dashboard aggregates, availability failure handling, attendance ID checks & Zod API validation tests |
 | `bun run test:pg` | Live PostgreSQL transaction isolation, rollback, row-lock contention, and audit atomicity suite (requires `TEST_DATABASE_URL`) |
-| `bun run test:concurrency` | Live PostgreSQL Phase 3, 3.1 & 3.2 simultaneous-slot booking race, idempotency race, caregiver cap race, `FOR UPDATE SKIP LOCKED` outbox, guardian OTP race, emergency pickup DB CHECK constraint & reconciliation concurrency suite (requires `TEST_DATABASE_URL`) |
+| `bun run test:concurrency` | Live PostgreSQL Phase 3, 3.1, 3.2, 4 & 4.2 simultaneous-slot booking race, idempotency race, caregiver cap race, `FOR UPDATE SKIP LOCKED` outbox, guardian OTP race, emergency pickup DB CHECK constraint, reconciliation & Provider OTP/dashboard concurrency suite (`PG-A`–`PG-P`, requires `TEST_DATABASE_URL`) |
 | `bun run maintenance:run` | Run one bounded, lease-protected scheduled maintenance cycle from CLI (cron / worker entrypoint) |
 | `bun run build` (or `./node_modules/.bin/next build --webpack`) | Next.js production build |
 
@@ -141,10 +143,10 @@ Migrations are stored in `drizzle/` and are **never auto-applied** during applic
 - **Least-Privilege Sensitive Permissions & Diagnostics (`server/security/permissions.ts`, `server/services/permissions-diagnostics.service.ts`):** Dedicated `"attendance:approve_emergency_pickup"` permission is never implicitly granted by default standard admin permissions or legacy operational expansion. Inspect `GET /api/v1/admin/bookings/diagnostics/permissions-impact` before rolling out permission audits.
 - **Conservative Cross-Band Child Age Consistency & Unified Staffing Recovery:** Intervals that cross a centre age-band boundary (such as a child's birthday during an overnight/multi-day booking) are consistently rejected across eligibility, availability, creation, confirmation, rescheduling, and reconciliation. All caregiver assignments route through `validateAndCreateCaregiverAssignmentInsideTx` enforcing `Math.min(shift.maxConcurrentChildren, ratio.childrenPerStaff)`, and `recalculateBookingStaffingRecoveryInsideTx` clears `staffingFlagged` only after full interval ratio, break, and policy coverage is restored.
 - **Post-Commit Outbox Fault Isolation, Actor Idempotency & Transactional Reconciliation:** Post-commit outbox crashes are caught and logged without turning committed bookings into HTTP `500`s while preserving retryable outbox records; `booking_operation_idempotency.actor_id` always references an authenticated `users.id` with separate `provider_id` / `center_id` columns; `executeHistoricalBookingReconciliation` revalidates all booking, capacity, exception, age, and staffing invariants inside locked transactions before inserting allocations.
-- **Scheduled Maintenance Automation (`server/services/scheduled-maintenance.service.ts`, `app/api/v1/internal/maintenance/run/route.ts`, `scripts/run-maintenance.ts`):** Runs bounded, lease-protected, idempotent cycles with per-subtask partial-failure isolation covering expired hold cleanup, notification outbox processing/retry/lease recovery, expired emergency approval expiration, and expired idempotency cleanup, recording non-PII telemetry in `platform_settings`.
-  - **External Scheduler (`POST`):** Set `CRON_MAINTENANCE_SECRET` (minimum 32 chars) and invoke `POST /api/v1/internal/maintenance/run` with `Authorization: Bearer <CRON_MAINTENANCE_SECRET>` (or `X-Maintenance-Secret`) every 5 minutes (e.g., GitHub Actions cron, Upstash QStash, or Cloud Scheduler).
-  - **Vercel Cron (`GET`):** Set `CRON_SECRET` (minimum 32 chars) in Vercel Project Settings and configure `vercel.json` (`crons: [{ path: "/api/v1/internal/maintenance/run", schedule: "*/5 * * * *" }]` on Vercel Pro/Enterprise, or once-daily on Hobby paired with a 5-minute external `POST` trigger). Both `GET` and `POST` enforce constant-time service secret verification and rate limiting.
-  - **CLI Worker Trigger:** Execute `bun run maintenance:run` from an external cron runner or scheduled container job with database env vars configured.
+- **Scheduled Maintenance Automation (`server/services/scheduled-maintenance.service.ts`, `app/api/v1/internal/maintenance/run/route.ts`, `scripts/run-maintenance.ts`):** Runs bounded, lease-protected (90-second `ops:scheduled_maintenance_lease`), idempotent cycles with per-subtask partial-failure isolation covering expired hold cleanup, notification outbox processing/retry/lease recovery, expired emergency approval expiration, and expired idempotency cleanup, recording non-PII telemetry in `platform_settings`.
+  - **Authoritative Primary Scheduler — GitHub Actions (`POST`, every 15 minutes):** [`.github/workflows/maintenance.yml`](./.github/workflows/maintenance.yml) runs on `*/15 * * * *` and invokes `POST /api/v1/internal/maintenance/run` with `Authorization: Bearer <CRON_MAINTENANCE_SECRET>` (minimum 32 chars). Configure `APP_MAINTENANCE_URL` and `CRON_MAINTENANCE_SECRET` in GitHub Repository Secrets to activate; while unconfigured, the workflow emits a `::warning::` annotation, writes a `SKIPPED (Not Configured)` job summary, and visibly skips the execution step instead of reporting a successful run.
+  - **Vercel Cron Fallback (`GET`, daily at 03:00 UTC):** [`vercel.json`](./vercel.json) schedules `0 3 * * *` (`GET /api/v1/internal/maintenance/run`), authenticated via Vercel's native `CRON_SECRET` (>= 32 chars) in Vercel Project Settings. Safe alongside the 15-minute GitHub Actions scheduler because the 90-second DB execution lease prevents concurrent overlap.
+  - **CLI Worker Trigger:** Execute `bun run maintenance:run` from an external cron runner or scheduled container job with database env vars configured (exits non-zero on partial failures).
   - **Phase 3.2 Migration & Rollback Note:** Migration `drizzle/20261201170505_phase3_2_safeguarding_guardian_otp_emergency_pickup/migration.sql` is strictly additive (new tables `guardian_verification_outbox` and `emergency_pickup_approval_requests`, nullable/defaulted columns and indexes on `authorized_pickups`, `attendance_events`, and `booking_operation_idempotency`). Always snapshot/branch Neon PostgreSQL before running `./node_modules/.bin/drizzle-kit migrate` in a controlled maintenance window.
 
 ---
@@ -213,7 +215,7 @@ Do **not** store secrets in source control. Configure these environment variable
 - **SMTP OTP Delivery:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`
 - **Persistent Private Object Storage:** `DOCUMENT_STORAGE_DRIVER="s3"`, `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (plus `S3_ENDPOINT`, `S3_SSE_MODE`, `S3_KMS_KEY_ID`, `S3_FORCE_PATH_STYLE`, `S3_TIMEOUT_MS` as needed)
 - **Malware Scanning:** `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_TIMEOUT_MS`
-- **App Origin, Maintenance & Rate Limiting:** `NEXT_PUBLIC_APP_URL` (must be `https://` in production), `NEXT_PUBLIC_ADMIN_API_BASE_URL`, `CRON_MAINTENANCE_SECRET` (service secret for `POST /api/v1/internal/maintenance/run`), `TRUST_PROXY`, and optionally `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (PostgreSQL atomic rate limiter is active when Upstash is unset)
+- **App Origin, Maintenance & Rate Limiting:** `NEXT_PUBLIC_APP_URL` (must be `https://` in production), `NEXT_PUBLIC_API_BASE_URL` (defaults to `"/api/v1"`), `CRON_MAINTENANCE_SECRET` (service secret for `POST /api/v1/internal/maintenance/run`), `CRON_SECRET` (optional Vercel Cron `GET` secret), `TRUST_PROXY`, and optionally `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (PostgreSQL atomic rate limiter is active when Upstash is unset)
 
 ### Pre-Deployment Checklist
 

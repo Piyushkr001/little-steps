@@ -35,7 +35,6 @@ yarn-error.log*
 !.env.example
 
 # private runtime document storage (NEVER commit verification documents)
-/.private-storage/
 .private-storage/
 
 # vercel
