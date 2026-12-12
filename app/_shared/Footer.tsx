@@ -10,7 +10,6 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
-import { buttonVariants } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
   buildFooterLinks,
@@ -118,11 +117,7 @@ export default function Footer({
           <div className="relative z-10 flex w-full shrink-0 flex-col gap-3 sm:w-auto sm:flex-row">
             <Link
               href={ctaPrimary.href}
-              className={buttonVariants({
-                size: "lg",
-                className:
-                  "h-12 gap-2 rounded-full bg-white px-6 font-semibold text-[#087F78] shadow-sm hover:bg-[#EAF8F5] hover:text-[#066B65]",
-              })}
+              className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-full bg-white px-6 text-sm font-semibold whitespace-nowrap text-[#087F78] shadow-sm transition-all outline-none select-none hover:bg-[#EAF8F5] hover:text-[#066B65] focus-visible:ring-3 focus-visible:ring-white/60 active:translate-y-px"
             >
               {ctaPrimary.title}
               <ArrowRight size={17} />
@@ -130,12 +125,7 @@ export default function Footer({
 
             <Link
               href={ctaSecondary.href}
-              className={buttonVariants({
-                variant: "outline",
-                size: "lg",
-                className:
-                  "h-12 rounded-full border-white/70 bg-transparent px-6 font-semibold text-white hover:bg-white/15 hover:text-white",
-              })}
+              className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-full border border-white/70 bg-transparent px-6 text-sm font-semibold whitespace-nowrap text-white transition-all outline-none select-none hover:bg-white/15 hover:text-white focus-visible:ring-3 focus-visible:ring-white/60 active:translate-y-px"
             >
               {ctaSecondary.title}
             </Link>
