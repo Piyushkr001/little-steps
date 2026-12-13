@@ -34,6 +34,7 @@ import {
   providerOtpChallenges,
   providers,
   providerSessions,
+  securityAuditOutbox,
   userRoles,
   users,
 } from "../config/schema";
@@ -53,10 +54,20 @@ import {
   setProviderDashboardAvailabilityHooksForTests,
 } from "../server/services/provider-portal.service";
 import {
+  claimSecurityAuditOutboxBatch,
+  enqueueSecurityAuditOutbox,
   flushPendingSecurityAudits,
+  getDegradedMemoryAuditCountForTests,
+  getSecurityAuditOutboxMetrics,
   PENDING_SECURITY_AUDIT_QUEUE_KEY,
+  reconcileLegacySecurityAuditQueue,
   resetPendingSecurityAuditsForTests,
+  SecurityAuditDurabilityError,
 } from "../server/services/security-audit-reliability.service";
+import {
+  getAdminPlatformSettings,
+  updateAdminPlatformSettings,
+} from "../server/services/operations.service";
 import { dispatchProviderApiRequest } from "../server/provider-dispatcher";
 import {
   PROVIDER_CSRF_COOKIE_NAME,
@@ -2039,8 +2050,703 @@ async function runCapacityConcurrencyPgSuite() {
     );
     assert.equal(pgPreview.transactionalRevalidationRequired, true);
 
+    // =========================================================================
+    // PG-S. Real PostgreSQL Phase 4.3.1 — Security Audit Outbox Concurrency,
+    //       Worker Leases, Crash Recovery, Dead-Letter, Sanitization,
+    //       Reserved Settings Isolation & Legacy Queue Reconciliation
+    // =========================================================================
+    console.log(
+      "PG-S. Real PostgreSQL Security Audit Outbox Concurrency, Recovery, Sanitization & Settings Isolation (10 Scenarios)..."
+    );
+    const pgSDedupeKeys: string[] = [];
+    const pgSNormalSettingKey = `general.pg_s_visible_${runTag.toLowerCase()}`;
+    const pgSRateLimitKey = `ratelimit:pg_s_test_${runTag.toLowerCase()}`;
+    const pgSLeaseKey = "ops:scheduled_maintenance_lease";
+    const trackPgSKey = (suffix: string) => {
+      const k = `pg-s-${runTag}-${suffix}`;
+      pgSDedupeKeys.push(k);
+      return k;
+    };
+
+    try {
+      // -----------------------------------------------------------------------
+      // PG-S.1 — Enqueue During Active Flush (Zero Lost Events)
+      // -----------------------------------------------------------------------
+      const keyA = trackPgSKey("t1-event-a");
+      const keyB = trackPgSKey("t1-event-b");
+      const enqA = await enqueueSecurityAuditOutbox({
+        input: {
+          adminUserId: ownerUser!.id,
+          adminEmail: ownerUser!.email,
+          action: "PROVIDER_LOGOUT",
+          entityType: "PROVIDER_AUTH",
+          entityId: provider!.id,
+          summary: "PG-S.1 event A",
+          outcome: "SUCCESS",
+          newState: { actorType: "PROVIDER", marker: "A" },
+        },
+        contextLabel: "pg_s_1",
+        dedupeKey: keyA,
+      });
+      assert.equal(enqA.enqueued, true);
+
+      let enqueuedBDuringFlush = false;
+      const flush1 = await flushPendingSecurityAudits({
+        workerId: "pg-s-1-worker",
+        batchSize: 10,
+        onAfterClaim: async (claimedRows) => {
+          if (claimedRows.some((r) => r.dedupeKey === keyA)) {
+            const enqB = await enqueueSecurityAuditOutbox({
+              input: {
+                adminUserId: ownerUser!.id,
+                adminEmail: ownerUser!.email,
+                action: "PROVIDER_LOGOUT",
+                entityType: "PROVIDER_AUTH",
+                entityId: provider!.id,
+                summary: "PG-S.1 event B enqueued concurrently during flush",
+                outcome: "SUCCESS",
+                newState: { actorType: "PROVIDER", marker: "B" },
+              },
+              contextLabel: "pg_s_1_concurrent",
+              dedupeKey: keyB,
+            });
+            enqueuedBDuringFlush = enqB.enqueued;
+          }
+        },
+      });
+      assert.equal(enqueuedBDuringFlush, true);
+      assert.equal(flush1.delivered, 1);
+
+      const [rowBPostFlush1] = await db
+        .select()
+        .from(securityAuditOutbox)
+        .where(eq(securityAuditOutbox.dedupeKey, keyB));
+      assert.ok(rowBPostFlush1, "Event B must NEVER be overwritten or lost by concurrent flush");
+      assert.equal(rowBPostFlush1.status, "PENDING");
+
+      const flush1b = await flushPendingSecurityAudits({ workerId: "pg-s-1-worker-b" });
+      assert.equal(flush1b.delivered, 1);
+      const t1DeliveredAudits = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(inArray(adminAuditLogs.eventDedupeKey, [keyA, keyB]));
+      assert.equal(t1DeliveredAudits.length, 2);
+
+      // -----------------------------------------------------------------------
+      // PG-S.2 — Simultaneous Workers (`FOR UPDATE SKIP LOCKED`, 1 Effect Each)
+      // -----------------------------------------------------------------------
+      const t2Keys = Array.from({ length: 6 }, (_, i) => trackPgSKey(`t2-evt-${i}`));
+      await Promise.all(
+        t2Keys.map((k, idx) =>
+          enqueueSecurityAuditOutbox({
+            input: {
+              adminUserId: ownerUser!.id,
+              adminEmail: ownerUser!.email,
+              action: "PROVIDER_OTP_VERIFIED",
+              entityType: "PROVIDER_AUTH",
+              entityId: provider!.id,
+              summary: `PG-S.2 concurrent worker item ${idx}`,
+              outcome: "SUCCESS",
+              newState: { actorType: "PROVIDER", idx },
+            },
+            contextLabel: "pg_s_2",
+            dedupeKey: k,
+          })
+        )
+      );
+
+      const [w1, w2] = await Promise.all([
+        flushPendingSecurityAudits({ workerId: "pg-s-2-worker-1", batchSize: 6 }),
+        flushPendingSecurityAudits({ workerId: "pg-s-2-worker-2", batchSize: 6 }),
+      ]);
+      assert.equal(
+        w1.claimed + w2.claimed,
+        6,
+        `Two concurrent SKIP LOCKED workers must partition all 6 events cleanly, got w1=${w1.claimed}, w2=${w2.claimed}`
+      );
+      assert.equal(w1.delivered + w2.delivered, 6);
+      assert.equal(w1.skippedDuplicates + w2.skippedDuplicates, 0);
+
+      const t2AuditRows = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(inArray(adminAuditLogs.eventDedupeKey, t2Keys));
+      assert.equal(t2AuditRows.length, 6);
+
+      // -----------------------------------------------------------------------
+      // PG-S.3 — Worker Crash + Expired Lease Recovery
+      // -----------------------------------------------------------------------
+      const keyCrash = trackPgSKey("t3-crash-lease");
+      await enqueueSecurityAuditOutbox({
+        input: {
+          adminUserId: ownerUser!.id,
+          adminEmail: ownerUser!.email,
+          action: "PROVIDER_SESSION_REVOKED",
+          entityType: "PROVIDER_AUTH",
+          entityId: provider!.id,
+          summary: "PG-S.3 worker crash recovery event",
+          outcome: "SUCCESS",
+          newState: { actorType: "PROVIDER" },
+        },
+        contextLabel: "pg_s_3",
+        dedupeKey: keyCrash,
+      });
+
+      const leaseStart = new Date();
+      const crashedClaim = await claimSecurityAuditOutboxBatch({
+        workerId: "pg-s-3-crashed-worker",
+        leaseDurationMs: 2_000,
+        now: leaseStart,
+      });
+      assert.equal(crashedClaim.claimedRows.length, 1);
+      assert.equal(crashedClaim.claimedRows[0]!.dedupeKey, keyCrash);
+      assert.equal(crashedClaim.claimedRows[0]!.status, "PROCESSING");
+
+      // While lease is active (+500ms), another worker MUST NOT steal it
+      const earlyFlush = await flushPendingSecurityAudits({
+        workerId: "pg-s-3-early-worker",
+        now: new Date(leaseStart.getTime() + 500),
+      });
+      assert.equal(earlyFlush.claimed, 0);
+
+      // After lease expiry (+5000ms), recovery worker reclaims and delivers once
+      const recoveryFlush = await flushPendingSecurityAudits({
+        workerId: "pg-s-3-recovery-worker",
+        now: new Date(leaseStart.getTime() + 5_000),
+      });
+      assert.equal(recoveryFlush.claimed, 1);
+      assert.equal(recoveryFlush.delivered, 1);
+      const t3Audits = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(eq(adminAuditLogs.eventDedupeKey, keyCrash));
+      assert.equal(t3Audits.length, 1);
+
+      // -----------------------------------------------------------------------
+      // PG-S.4 — Duplicate Enqueue (DB Unique Constraints -> 1 Logical Audit)
+      // -----------------------------------------------------------------------
+      const dupEventId = `evt-pg-s-4-${runTag}`;
+      const dupKey = trackPgSKey("t4-duplicate-enqueue");
+      const dupResults = await Promise.all(
+        Array.from({ length: 5 }, (_, idx) =>
+          enqueueSecurityAuditOutbox({
+            input: {
+              adminUserId: ownerUser!.id,
+              adminEmail: ownerUser!.email,
+              action: "PROVIDER_AUTH_DUPLICATE_CHECK",
+              entityType: "PROVIDER_AUTH",
+              entityId: provider!.id,
+              summary: `PG-S.4 duplicate enqueue attempt ${idx}`,
+              outcome: "SUCCESS",
+              newState: { actorType: "PROVIDER" },
+            },
+            contextLabel: "pg_s_4",
+            eventId: dupEventId,
+            dedupeKey: dupKey,
+          })
+        )
+      );
+      assert.equal(dupResults.filter((r) => r.enqueued).length, 1);
+      assert.equal(dupResults.filter((r) => r.duplicate).length, 4);
+      const t4OutboxRows = await db
+        .select()
+        .from(securityAuditOutbox)
+        .where(eq(securityAuditOutbox.dedupeKey, dupKey));
+      assert.equal(t4OutboxRows.length, 1);
+
+      const t4Flush = await flushPendingSecurityAudits({ workerId: "pg-s-4-worker" });
+      assert.equal(t4Flush.delivered, 1);
+      const t4Audits = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(eq(adminAuditLogs.eventDedupeKey, dupKey));
+      assert.equal(t4Audits.length, 1);
+
+      // -----------------------------------------------------------------------
+      // PG-S.5 — PostgreSQL Failure (Fail-Closed + Degraded Policy + Recovery)
+      // -----------------------------------------------------------------------
+      const unavailableDbExecutor = {
+        insert() {
+          throw new Error("ECONNREFUSED: simulated PostgreSQL unavailability");
+        },
+      } as unknown as typeof db;
+
+      const keyFailClosed = trackPgSKey("t5-fail-closed");
+      let threwDurabilityError = false;
+      try {
+        await enqueueSecurityAuditOutbox({
+          input: {
+            adminUserId: ownerUser!.id,
+            adminEmail: ownerUser!.email,
+            action: "CRITICAL_FAIL_CLOSED_AUDIT",
+            entityType: "SECURITY",
+            summary: "PG-S.5 fail-closed test",
+            outcome: "DENIED",
+          },
+          contextLabel: "pg_s_5_fail_closed",
+          dedupeKey: keyFailClosed,
+          failurePolicy: "fail_closed",
+          executor: unavailableDbExecutor,
+        });
+      } catch (err) {
+        threwDurabilityError = err instanceof SecurityAuditDurabilityError;
+      }
+      assert.equal(
+        threwDurabilityError,
+        true,
+        "fail_closed policy MUST reject when PostgreSQL outbox is unavailable"
+      );
+
+      const keyDegraded = trackPgSKey("t5-degraded-recovery");
+      const degradedRes = await enqueueSecurityAuditOutbox({
+        input: {
+          adminUserId: ownerUser!.id,
+          adminEmail: ownerUser!.email,
+          action: "PROVIDER_OTP_ISSUED",
+          entityType: "PROVIDER_AUTH",
+          entityId: provider!.id,
+          summary: "PG-S.5 degraded memory buffer recovery test",
+          outcome: "SUCCESS",
+          newState: { actorType: "PROVIDER", otpCode: "555666" },
+        },
+        contextLabel: "pg_s_5_degraded",
+        dedupeKey: keyDegraded,
+        failurePolicy: "degrade_memory",
+        executor: unavailableDbExecutor,
+      });
+      assert.equal(degradedRes.queueBackend, "memory");
+      assert.equal(degradedRes.durable, false);
+      assert.ok(getDegradedMemoryAuditCountForTests() >= 1);
+
+      // Restore PostgreSQL connectivity -> flush drains memory buffer durably & delivers
+      const t5Flush = await flushPendingSecurityAudits({ workerId: "pg-s-5-recovery" });
+      assert.ok(t5Flush.drainedMemoryCount >= 1);
+      assert.equal(t5Flush.delivered, 1);
+      assert.equal(getDegradedMemoryAuditCountForTests(), 0);
+      const t5Audits = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(eq(adminAuditLogs.eventDedupeKey, keyDegraded));
+      assert.equal(t5Audits.length, 1);
+      assert.equal(JSON.stringify(t5Audits[0]).includes("555666"), false);
+
+      // -----------------------------------------------------------------------
+      // PG-S.6 — Retry Exhaustion -> Retained DEAD_LETTER + Alerting Metadata
+      // -----------------------------------------------------------------------
+      const keyDeadLetter = trackPgSKey("t6-dead-letter");
+      await enqueueSecurityAuditOutbox({
+        input: {
+          adminUserId: ownerUser!.id,
+          adminEmail: ownerUser!.email,
+          action: "PROVIDER_AUTH_DEAD_LETTER_TEST",
+          entityType: "PROVIDER_AUTH",
+          entityId: provider!.id,
+          summary: "PG-S.6 dead letter retention test",
+          outcome: "FAILURE",
+          newState: { actorType: "PROVIDER" },
+        },
+        contextLabel: "pg_s_6",
+        dedupeKey: keyDeadLetter,
+        maxAttempts: 2,
+      });
+
+      const failingLogger = async () => {
+        throw new Error(
+          "Simulated downstream audit error postgresql://u:SYNTH_ERR_SECRET@db/prod"
+        );
+      };
+      const t6Attempt1 = await flushPendingSecurityAudits({
+        workerId: "pg-s-6-w1",
+        retryBaseDelayMs: 0,
+        logger: failingLogger,
+      });
+      assert.equal(t6Attempt1.retryScheduled, 1);
+      assert.equal(t6Attempt1.deadLettered, 0);
+
+      const [t6MidRow] = await db
+        .select()
+        .from(securityAuditOutbox)
+        .where(eq(securityAuditOutbox.dedupeKey, keyDeadLetter));
+      assert.equal(t6MidRow!.status, "RETRY_SCHEDULED");
+      assert.equal(t6MidRow!.attemptCount, 1);
+      assert.equal(
+        (t6MidRow!.lastError ?? "").includes("SYNTH_ERR_SECRET"),
+        false,
+        "Outbox lastError MUST be sanitized"
+      );
+
+      const t6Attempt2 = await flushPendingSecurityAudits({
+        workerId: "pg-s-6-w2",
+        retryBaseDelayMs: 0,
+        logger: failingLogger,
+      });
+      assert.equal(t6Attempt2.deadLettered, 1);
+      assert.equal(t6Attempt2.droppedAfterMaxAttempts, 1);
+
+      const [t6FinalRow] = await db
+        .select()
+        .from(securityAuditOutbox)
+        .where(eq(securityAuditOutbox.dedupeKey, keyDeadLetter));
+      assert.ok(t6FinalRow, "DEAD_LETTER row MUST be retained in DB for investigation");
+      assert.equal(t6FinalRow.status, "DEAD_LETTER");
+      assert.equal(t6FinalRow.attemptCount, 2);
+      assert.ok(t6FinalRow.alertedAt instanceof Date, "DEAD_LETTER must persist alertedAt metadata");
+      const t6Metrics = await getSecurityAuditOutboxMetrics();
+      assert.ok(t6Metrics.deadLetterCount >= 1);
+
+      // -----------------------------------------------------------------------
+      // PG-S.7 — Sanitization Verified on Persisted Real PostgreSQL Rows
+      // -----------------------------------------------------------------------
+      const keySanitize = trackPgSKey("t7-sanitization");
+      await enqueueSecurityAuditOutbox({
+        input: {
+          adminUserId: ownerUser!.id,
+          adminEmail: ownerUser!.email,
+          action: "SECURITY_SANITIZATION_PG_CHECK",
+          entityType: "SECURITY",
+          entityId: provider!.id,
+          summary:
+            "Checking URI postgresql://user:PG_S7_URI_PW@neon.local/app Bearer PG_S7_BEARER_XYZ",
+          outcome: "SUCCESS",
+          newState: {
+            actorType: "PROVIDER",
+            pgS7Marker: "PRESERVED_OK",
+            ADMIN_OTP_HMAC_SECRET: "PG_S7_HMAC_1",
+            adminOtpHmacSecret: "PG_S7_HMAC_2",
+            "admin-otp-hmac-secret": "PG_S7_HMAC_3",
+            SMTP_PASS: "PG_S7_SMTP_1",
+            DATABASE_URL: "postgresql://a:PG_S7_DB_URL@host/db",
+            CRON_MAINTENANCE_SECRET: "PG_S7_CRON_1",
+            session_token: "PG_S7_SESS_1",
+            csrfToken: "PG_S7_CSRF_1",
+            nestedArray: [
+              {
+                otpCode: "135790",
+                medicalNotes: "PG_S7_MEDICAL_PRIVATE",
+                keepTag: "SAFE_TAG",
+              },
+            ],
+          },
+        },
+        contextLabel: "pg_s_7",
+        dedupeKey: keySanitize,
+      });
+
+      const [t7OutboxRow] = await db
+        .select()
+        .from(securityAuditOutbox)
+        .where(eq(securityAuditOutbox.dedupeKey, keySanitize));
+      const t7Flush = await flushPendingSecurityAudits({ workerId: "pg-s-7-worker" });
+      assert.equal(t7Flush.delivered, 1);
+
+      const [t7AuditRow] = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(eq(adminAuditLogs.eventDedupeKey, keySanitize));
+      assert.ok(t7OutboxRow && t7AuditRow);
+
+      const combinedPersistedJson = `${JSON.stringify(t7OutboxRow)} ${JSON.stringify(t7AuditRow)}`;
+      for (const secretVal of [
+        "PG_S7_URI_PW",
+        "PG_S7_BEARER_XYZ",
+        "PG_S7_HMAC_1",
+        "PG_S7_HMAC_2",
+        "PG_S7_HMAC_3",
+        "PG_S7_SMTP_1",
+        "PG_S7_DB_URL",
+        "PG_S7_CRON_1",
+        "PG_S7_SESS_1",
+        "PG_S7_CSRF_1",
+        "135790",
+        "PG_S7_MEDICAL_PRIVATE",
+      ]) {
+        assert.equal(
+          combinedPersistedJson.includes(secretVal),
+          false,
+          `Persisted PostgreSQL outbox/audit rows MUST NOT contain ${secretVal}`
+        );
+      }
+      assert.equal(
+        (t7AuditRow.newState as Record<string, unknown>)?.pgS7Marker,
+        "PRESERVED_OK"
+      );
+
+      // -----------------------------------------------------------------------
+      // PG-S.8 — Settings Isolation on Real PostgreSQL
+      // -----------------------------------------------------------------------
+      await db
+        .insert(platformSettings)
+        .values([
+          {
+            settingKey: pgSNormalSettingKey,
+            settingValue: "initial",
+            category: "GENERAL",
+            description: "PG-S.8 normal setting",
+          },
+          {
+            settingKey: pgSRateLimitKey,
+            settingValue: { count: 9 },
+            category: "RATE_LIMIT_INTERNAL",
+            description: "PG-S.8 internal rate-limit key",
+          },
+          {
+            settingKey: PENDING_SECURITY_AUDIT_QUEUE_KEY,
+            settingValue: { entries: [] },
+            category: "SECURITY",
+            description: "PG-S.8 reserved ops key",
+          },
+        ])
+        .onConflictDoNothing();
+
+      const visiblePgSettings = await getAdminPlatformSettings();
+      assert.equal(
+        visiblePgSettings.some((s) => s.settingKey === pgSNormalSettingKey),
+        true
+      );
+      assert.equal(
+        visiblePgSettings.some((s) => s.settingKey.startsWith("ops:")),
+        false
+      );
+      assert.equal(
+        visiblePgSettings.some((s) => s.settingKey.startsWith("ratelimit:")),
+        false
+      );
+      assert.equal(
+        visiblePgSettings.some((s) => s.category === "RATE_LIMIT_INTERNAL"),
+        false
+      );
+
+      const pgSAdmin = {
+        id: adminUser!.id,
+        email: adminUser!.email,
+        name: adminUser!.name,
+        role: "SUPER_ADMIN" as const,
+        status: "ACTIVE" as const,
+        department: "Ops",
+        title: "Admin",
+        permissions: [...ALL_ADMIN_PERMISSIONS],
+        sessionId: crypto.randomUUID(),
+        csrfToken: "pg-s-csrf",
+        lastLoginAt: null,
+        sessionExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      };
+
+      for (const badReq of [
+        { settingKey: PENDING_SECURITY_AUDIT_QUEUE_KEY, settingValue: {}, category: "GENERAL" },
+        { settingKey: "OPS:pending_security_audit_queue", settingValue: {}, category: "SECURITY" },
+        { settingKey: `  ops : scheduled_maintenance_lease `, settingValue: {}, category: "BOOKINGS" },
+        { settingKey: pgSRateLimitKey, settingValue: {}, category: "GENERAL" },
+        { settingKey: pgSNormalSettingKey, settingValue: "x", category: "RATE_LIMIT_INTERNAL" },
+      ]) {
+        let rejected403 = false;
+        try {
+          await updateAdminPlatformSettings({
+            settings: [badReq],
+            admin: pgSAdmin,
+          });
+        } catch (err) {
+          rejected403 = (err as { statusCode?: number }).statusCode === 403;
+        }
+        assert.equal(
+          rejected403,
+          true,
+          `Reserved setting write (${badReq.settingKey} / ${badReq.category}) must fail with 403`
+        );
+      }
+
+      // Authorized normal update succeeds and audit record omits raw settingValue
+      await updateAdminPlatformSettings({
+        settings: [
+          {
+            settingKey: pgSNormalSettingKey,
+            settingValue: "PG_S8_RAW_VALUE_MUST_NOT_BE_AUDITED",
+            category: "GENERAL",
+          },
+        ],
+        admin: pgSAdmin,
+      });
+      const pgS8SettingsAudits = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(
+          and(
+            eq(adminAuditLogs.adminUserId, adminUser!.id),
+            eq(adminAuditLogs.action, "PLATFORM_SETTINGS_UPDATED")
+          )
+        );
+      assert.ok(pgS8SettingsAudits.length >= 1);
+      assert.equal(
+        JSON.stringify(pgS8SettingsAudits).includes(
+          "PG_S8_RAW_VALUE_MUST_NOT_BE_AUDITED"
+        ),
+        false
+      );
+
+      // -----------------------------------------------------------------------
+      // PG-S.9 — Transaction Recovery (Post-Audit-Insert Crash -> Rollback, Zero Duplicates)
+      // -----------------------------------------------------------------------
+      const keyTxRollback = trackPgSKey("t9-tx-rollback");
+      await enqueueSecurityAuditOutbox({
+        input: {
+          adminUserId: ownerUser!.id,
+          adminEmail: ownerUser!.email,
+          action: "PROVIDER_TX_RECOVERY_TEST",
+          entityType: "PROVIDER_AUTH",
+          entityId: provider!.id,
+          summary: "PG-S.9 atomic tx rollback verification",
+          outcome: "SUCCESS",
+          newState: { actorType: "PROVIDER" },
+        },
+        contextLabel: "pg_s_9",
+        dedupeKey: keyTxRollback,
+      });
+
+      const t9FailFlush = await flushPendingSecurityAudits({
+        workerId: "pg-s-9-crash-worker",
+        retryBaseDelayMs: 0,
+        onAfterAuditInsertBeforeComplete: async () => {
+          throw new Error(
+            "Simulated failure after admin_audit_logs insert before outbox completion"
+          );
+        },
+      });
+      assert.equal(t9FailFlush.delivered, 0);
+      assert.equal(t9FailFlush.retryScheduled, 1);
+
+      // Verify PostgreSQL rolled back the admin_audit_logs insert atomically!
+      const t9AuditsAfterCrash = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(eq(adminAuditLogs.eventDedupeKey, keyTxRollback));
+      assert.equal(
+        t9AuditsAfterCrash.length,
+        0,
+        "Rolled-back delivery transaction MUST NOT leave an orphaned admin_audit_logs row"
+      );
+
+      // Retry succeeds with strictly 1 audit row and DELIVERED outbox state
+      const t9RetryFlush = await flushPendingSecurityAudits({
+        workerId: "pg-s-9-retry-worker",
+      });
+      assert.equal(t9RetryFlush.delivered, 1);
+      const t9AuditsAfterRetry = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(eq(adminAuditLogs.eventDedupeKey, keyTxRollback));
+      assert.equal(t9AuditsAfterRetry.length, 1);
+      const [t9OutboxRow] = await db
+        .select()
+        .from(securityAuditOutbox)
+        .where(eq(securityAuditOutbox.dedupeKey, keyTxRollback));
+      assert.equal(t9OutboxRow!.status, "DELIVERED");
+
+      // -----------------------------------------------------------------------
+      // PG-S.10 — Legacy Queue Reconciliation (Idempotent, Zero Loss, Zero Duplicates)
+      // -----------------------------------------------------------------------
+      const legacyKeys = [
+        trackPgSKey("t10-legacy-1"),
+        trackPgSKey("t10-legacy-2"),
+        trackPgSKey("t10-legacy-3"),
+      ];
+      const legacyPayload = {
+        entries: legacyKeys.map((k, idx) => ({
+          dedupeKey: k,
+          contextLabel: "pg_s_10_legacy",
+          attempts: 1,
+          maxAttempts: 5,
+          input: {
+            adminUserId: ownerUser!.id,
+            adminEmail: ownerUser!.email,
+            action: "PROVIDER_LEGACY_RECONCILED_EVENT",
+            entityType: "PROVIDER_AUTH",
+            entityId: provider!.id,
+            summary: `PG-S.10 legacy event ${idx}`,
+            outcome: "SUCCESS" as const,
+            newState: {
+              actorType: "PROVIDER",
+              SMTP_PASS: "SYNTH_LEGACY_SMTP_SECRET",
+              legacyIdx: idx,
+            },
+          },
+        })),
+      };
+
+      const [existingLegacyRow] = await db
+        .select()
+        .from(platformSettings)
+        .where(eq(platformSettings.settingKey, PENDING_SECURITY_AUDIT_QUEUE_KEY))
+        .limit(1);
+      if (existingLegacyRow) {
+        await db
+          .update(platformSettings)
+          .set({ settingValue: legacyPayload, updatedAt: new Date() })
+          .where(eq(platformSettings.id, existingLegacyRow.id));
+      } else {
+        await db.insert(platformSettings).values({
+          settingKey: PENDING_SECURITY_AUDIT_QUEUE_KEY,
+          settingValue: legacyPayload,
+          category: "SECURITY",
+          description: "Synthetic legacy queue for PG-S.10",
+        });
+      }
+
+      const recon1 = await reconcileLegacySecurityAuditQueue();
+      assert.equal(recon1.reconciled, 3);
+      assert.equal(recon1.remainingLegacy, 0);
+
+      // Re-running reconciliation MUST be idempotent
+      const recon2 = await reconcileLegacySecurityAuditQueue();
+      assert.equal(recon2.reconciled, 0);
+      assert.equal(recon2.remainingLegacy, 0);
+
+      const t10Flush = await flushPendingSecurityAudits({ workerId: "pg-s-10-worker" });
+      assert.equal(t10Flush.delivered, 3);
+
+      const t10Audits = await db
+        .select()
+        .from(adminAuditLogs)
+        .where(inArray(adminAuditLogs.eventDedupeKey, legacyKeys));
+      assert.equal(t10Audits.length, 3);
+      assert.equal(
+        JSON.stringify(t10Audits).includes("SYNTH_LEGACY_SMTP_SECRET"),
+        false
+      );
+
+      console.log("    [PASS] All 10 real PostgreSQL PG-S security-audit concurrency & recovery scenarios verified.");
+    } finally {
+      if (pgSDedupeKeys.length > 0) {
+        try {
+          await db
+            .delete(securityAuditOutbox)
+            .where(inArray(securityAuditOutbox.dedupeKey, pgSDedupeKeys));
+        } catch {
+          // best-effort cleanup
+        }
+        try {
+          await db
+            .delete(adminAuditLogs)
+            .where(inArray(adminAuditLogs.eventDedupeKey, pgSDedupeKeys));
+        } catch {
+          // best-effort cleanup
+        }
+      }
+      try {
+        await db
+          .delete(platformSettings)
+          .where(
+            inArray(platformSettings.settingKey, [
+              pgSNormalSettingKey,
+              pgSRateLimitKey,
+              pgSLeaseKey,
+            ])
+          );
+      } catch {
+        // best-effort cleanup
+      }
+    }
+
     console.log("==================================================================");
-    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2, 4, 4.1, 4.2 & 4.3 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
+    console.log("ALL REAL POSTGRESQL PHASE 3.1, 3.2, 4, 4.1, 4.2, 4.3 & 4.3.1 CONCURRENCY & SAFEGUARDING TESTS PASSED!");
     console.log("==================================================================");
   } finally {
     resetPendingSecurityAuditsForTests();
@@ -2139,6 +2845,11 @@ async function runCapacityConcurrencyPgSuite() {
       );
     }
     for (const uid of createdUserIds) {
+      await safeExec(() =>
+        db
+          .delete(securityAuditOutbox)
+          .where(eq(securityAuditOutbox.actorUserId, uid))
+      );
       await safeExec(() =>
         db.delete(adminAuditLogs).where(eq(adminAuditLogs.adminUserId, uid))
       );

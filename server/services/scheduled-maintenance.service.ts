@@ -16,7 +16,9 @@ import { cleanupExpiredBookingHolds } from "./capacity.service";
 import { processNotificationOutboxBatch } from "./notification-outbox.worker";
 import {
   flushPendingSecurityAudits,
+  getSecurityAuditOutboxMetrics,
   type SecurityAuditFlushResult,
+  type SecurityAuditOutboxMetrics,
 } from "./security-audit-reliability.service";
 
 const MAINTENANCE_TELEMETRY_KEY = "ops:scheduled_maintenance_telemetry";
@@ -38,6 +40,7 @@ export interface ScheduledMaintenanceTelemetry {
   lastExpiredEmergencyRequestsCount: number;
   lastErrorSummary: string | null;
   schedulerSecretConfigured: boolean;
+  securityAuditOutbox: SecurityAuditOutboxMetrics;
 }
 
 export interface ScheduledMaintenanceRunResult {
@@ -202,7 +205,19 @@ export async function getScheduledMaintenanceStatus(): Promise<ScheduledMaintena
       .limit(1),
   ]);
 
-  const saved = (savedRows[0]?.settingValue ?? {}) as Partial<ScheduledMaintenanceTelemetry>;
+  const saved = (savedRows[0]?.settingValue ?? {}) as Partial<
+    ScheduledMaintenanceTelemetry & {
+      lastSecurityAuditFlushAt?: string | null;
+      lastSecurityAuditFailedFlushAt?: string | null;
+    }
+  >;
+  const securityAuditOutboxMetrics = await getSecurityAuditOutboxMetrics(
+    new Date(),
+    {
+      lastSuccessfulFlushAt: saved.lastSecurityAuditFlushAt ?? null,
+      lastFailedFlushAt: saved.lastSecurityAuditFailedFlushAt ?? null,
+    }
+  );
   const secretConfigured = getConfiguredMaintenanceSecrets(process.env).length > 0;
 
   return {
@@ -221,6 +236,7 @@ export async function getScheduledMaintenanceStatus(): Promise<ScheduledMaintena
       saved.lastExpiredEmergencyRequestsCount ?? 0,
     lastErrorSummary: saved.lastErrorSummary ?? null,
     schedulerSecretConfigured: secretConfigured,
+    securityAuditOutbox: securityAuditOutboxMetrics,
   };
 }
 
@@ -300,7 +316,12 @@ async function releaseMaintenanceExecutionLease(runId: string): Promise<void> {
 }
 
 async function persistMaintenanceTelemetry(
-  patch: Partial<ScheduledMaintenanceTelemetry>,
+  patch: Partial<
+    ScheduledMaintenanceTelemetry & {
+      lastSecurityAuditFlushAt?: string | null;
+      lastSecurityAuditFailedFlushAt?: string | null;
+    }
+  >,
   adminUserId?: string | null
 ): Promise<ScheduledMaintenanceTelemetry> {
   const now = new Date();
@@ -404,12 +425,19 @@ export async function runScheduledMaintenanceCycle(params?: {
     let expiredEmergCount = 0;
     let expiredIdempotencyRecordsCleaned = 0;
     let securityAuditsResult: SecurityAuditFlushResult = {
+      workerId: `scheduled-maint-audit-${runId.slice(-8)}`,
+      reconciledLegacyCount: 0,
+      drainedMemoryCount: 0,
+      claimed: 0,
       attempted: 0,
       delivered: 0,
       skippedDuplicates: 0,
-      remainingPending: 0,
+      retryScheduled: 0,
+      deadLettered: 0,
       droppedAfterMaxAttempts: 0,
+      remainingPending: 0,
     };
+    let securityAuditStepFailed = false;
 
     try {
       const res = await processNotificationOutboxBatch({
@@ -479,8 +507,19 @@ export async function runScheduledMaintenanceCycle(params?: {
     }
 
     try {
-      securityAuditsResult = await flushPendingSecurityAudits({ batchSize: 50 });
+      securityAuditsResult = await flushPendingSecurityAudits({
+        batchSize: 50,
+        workerId: `scheduled-maint-audit-${runId.slice(-8)}`,
+        now: startedDate,
+      });
+      if (
+        securityAuditsResult.retryScheduled > 0 ||
+        securityAuditsResult.deadLettered > 0
+      ) {
+        securityAuditStepFailed = true;
+      }
     } catch (err) {
+      securityAuditStepFailed = true;
       stepErrors.push(
         `securityAudits: ${sanitizeErrorForServerLog(err).slice(0, 140)}`
       );
@@ -489,6 +528,9 @@ export async function runScheduledMaintenanceCycle(params?: {
     const finishedDate = new Date();
     const durationMs = Math.max(0, Date.now() - startedMs);
     const partialFailure = stepErrors.length > 0;
+    const securityAuditTimestamps = securityAuditStepFailed
+      ? { lastSecurityAuditFailedFlushAt: finishedDate.toISOString() }
+      : { lastSecurityAuditFlushAt: finishedDate.toISOString() };
 
     const telemetry = await persistMaintenanceTelemetry(
       partialFailure
@@ -500,6 +542,7 @@ export async function runScheduledMaintenanceCycle(params?: {
             lastExpiredHoldsCleanedCount: holdResult.expiredAllocationIds.length,
             lastExpiredEmergencyRequestsCount: expiredEmergCount,
             lastErrorSummary: stepErrors.join(" | ").slice(0, 400),
+            ...securityAuditTimestamps,
           }
         : {
             lastSuccessAt: finishedDate.toISOString(),
@@ -509,6 +552,7 @@ export async function runScheduledMaintenanceCycle(params?: {
             lastExpiredHoldsCleanedCount: holdResult.expiredAllocationIds.length,
             lastExpiredEmergencyRequestsCount: expiredEmergCount,
             lastErrorSummary: null,
+            ...securityAuditTimestamps,
           },
       params?.admin?.id ?? null
     );

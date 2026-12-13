@@ -1871,6 +1871,7 @@ export const adminAuditLogs = pgTable(
     newState: jsonb("new_state").$type<Record<string, unknown>>(),
     ipAddress: varchar("ip_address", { length: 64 }),
     userAgent: text("user_agent"),
+    eventDedupeKey: varchar("event_dedupe_key", { length: 180 }),
     integrityHash: varchar("integrity_hash", { length: 128 }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -1881,6 +1882,76 @@ export const adminAuditLogs = pgTable(
     index("admin_audit_logs_action_idx").on(t.action),
     index("admin_audit_logs_entity_idx").on(t.entityType, t.entityId),
     index("admin_audit_logs_created_at_idx").on(t.createdAt),
+    uniqueIndex("admin_audit_logs_event_dedupe_key_unique_idx").on(
+      t.eventDedupeKey
+    ),
+  ]
+);
+
+export const securityAuditOutbox = pgTable(
+  "security_audit_outbox",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    eventId: varchar("event_id", { length: 120 }).notNull(),
+    dedupeKey: varchar("dedupe_key", { length: 180 }).notNull(),
+    action: varchar("action", { length: 120 }).notNull(),
+    entityType: varchar("entity_type", { length: 80 }).notNull(),
+    entityId: varchar("entity_id", { length: 120 }),
+    actorUserId: uuid("actor_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    actorEmail: varchar("actor_email", { length: 255 }).notNull(),
+    actorType: varchar("actor_type", { length: 32 }).notNull().default("SYSTEM"),
+    contextLabel: varchar("context_label", { length: 120 })
+      .notNull()
+      .default("security_audit"),
+    safePayload: jsonb("safe_payload")
+      .$type<Record<string, unknown>>()
+      .notNull(),
+    status: varchar("status", { length: 32 }).notNull().default("PENDING"),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    claimedByWorkerId: varchar("claimed_by_worker_id", { length: 120 }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    alertedAt: timestamp("alerted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("security_audit_outbox_event_id_unique_idx").on(t.eventId),
+    uniqueIndex("security_audit_outbox_dedupe_key_unique_idx").on(t.dedupeKey),
+    index("security_audit_outbox_status_next_attempt_idx").on(
+      t.status,
+      t.nextAttemptAt,
+      t.createdAt
+    ),
+    index("security_audit_outbox_processing_lease_idx").on(
+      t.status,
+      t.leaseExpiresAt
+    ),
+    index("security_audit_outbox_actor_idx").on(t.actorUserId, t.createdAt),
+    check(
+      "security_audit_outbox_status_valid",
+      sql`${t.status} IN ('PENDING', 'PROCESSING', 'RETRY_SCHEDULED', 'DELIVERED', 'DEAD_LETTER')`
+    ),
+    check(
+      "security_audit_outbox_actor_type_valid",
+      sql`${t.actorType} IN ('ADMIN', 'PROVIDER', 'SYSTEM', 'ANONYMOUS')`
+    ),
+    check(
+      "security_audit_outbox_attempts_non_negative",
+      sql`${t.attemptCount} >= 0 AND ${t.maxAttempts} >= 1`
+    ),
   ]
 );
 
@@ -1952,4 +2023,5 @@ export type IncidentActivityItem = typeof incidentActivity.$inferSelect;
 export type Dispute = typeof disputes.$inferSelect;
 export type NotificationItem = typeof notifications.$inferSelect;
 export type AdminAuditLog = typeof adminAuditLogs.$inferSelect;
+export type SecurityAuditOutboxItem = typeof securityAuditOutbox.$inferSelect;
 export type PlatformSetting = typeof platformSettings.$inferSelect;

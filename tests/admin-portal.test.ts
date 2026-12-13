@@ -60,9 +60,21 @@ import {
   setDocumentStorageAdapterForTests,
 } from "../server/services/document-storage.service";
 import {
+  isSensitiveAuditKey,
+  normalizeAuditKey,
+  recordAdminAuditLog,
+  sanitizeAuditState,
+  sanitizeAuditString,
+} from "../server/services/audit.service";
+import {
+  isReservedSettingCategory,
+  isReservedSettingKey,
+} from "../server/security/reserved-settings";
+import {
   inspectHistoricalCleanDocumentsImpact,
   isCenterScopedDocument,
   isProviderScopedDocument,
+  updateAdminPlatformSettings,
 } from "../server/services/operations.service";
 import {
   ADMIN_CSRF_COOKIE_NAME,
@@ -76,6 +88,7 @@ import {
   verifyOtpHash,
 } from "../server/security/crypto";
 import {
+  ALL_ADMIN_PERMISSIONS,
   hasAdminPermission,
   resolveEffectiveAdminPermissions,
 } from "../server/security/permissions";
@@ -3802,6 +3815,501 @@ async function runPhase1SecurityTestSuite() {
 
     console.log(
       "    [PASS] Historical report, HTTP 413 upload bounds, SMTP verbatim password, and runtime config checks verified."
+    );
+
+    // =========================================================================
+    // H4. Phase 4.3.1: Recursive Sensitive Audit Data Sanitizer Matrix
+    // =========================================================================
+    console.log(
+      "H4. Testing Recursive Sensitive Audit Data Sanitizer (Keys, Arrays, Cycles, Oversized, URIs, Tokens)..."
+    );
+
+    assert.equal(normalizeAuditKey("ADMIN_OTP_HMAC_SECRET"), "adminotphmacsecret");
+    assert.equal(normalizeAuditKey("admin-otp-hmac-secret"), "adminotphmacsecret");
+    assert.equal(normalizeAuditKey("adminOtpHmacSecret"), "adminotphmacsecret");
+    assert.equal(isSensitiveAuditKey("ADMIN_OTP_HMAC_SECRET"), true);
+    assert.equal(isSensitiveAuditKey("admin_otp_hmac_secret"), true);
+    assert.equal(isSensitiveAuditKey("admin-otp-hmac-secret"), true);
+    assert.equal(isSensitiveAuditKey("adminOtpHmacSecret"), true);
+    assert.equal(isSensitiveAuditKey("SMTP_PASS"), true);
+    assert.equal(isSensitiveAuditKey("DATABASE_URL"), true);
+    assert.equal(isSensitiveAuditKey("CRON_MAINTENANCE_SECRET"), true);
+    assert.equal(isSensitiveAuditKey("session_token"), true);
+    assert.equal(isSensitiveAuditKey("sessionToken"), true);
+    assert.equal(isSensitiveAuditKey("csrfToken"), true);
+    // Safe operational boolean flag is preserved
+    assert.equal(isSensitiveAuditKey("schedulerSecretConfigured", true), false);
+
+    // Circular object + nested arrays + underscore/hyphen/camelCase + prototype pollution
+    const circularObj: Record<string, unknown> = {
+      safeLabel: "cycle-check",
+      session_token: "SYNTH_CYCLE_SESSION_TOKEN",
+    };
+    circularObj.selfRef = circularObj;
+
+    let deepObj: Record<string, unknown> = { leaf: "ok", SMTP_PASS: "SYNTH_DEEP_SMTP" };
+    for (let i = 0; i < 12; i++) {
+      deepObj = { [`level${i}`]: deepObj };
+    }
+
+    const pollutedPayload = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"safeId":"booking-123","ADMIN_OTP_HMAC_SECRET":"SYNTH_HMAC_1","adminOtpHmacSecret":"SYNTH_HMAC_2","admin-otp-hmac-secret":"SYNTH_HMAC_3","admin_otp_hmac_secret":"SYNTH_HMAC_4","sessionToken":"SYNTH_SESS_1","session_token":"SYNTH_SESS_2","csrfToken":"SYNTH_CSRF_1","SMTP_PASS":"SYNTH_SMTP_1","DATABASE_URL":"postgresql://dummy:SYNTH_DB_PW@db.example.local/app","CRON_MAINTENANCE_SECRET":"SYNTH_CRON_1"}'
+    ) as Record<string, unknown>;
+
+    const complexInput: Record<string, unknown> = {
+      ...pollutedPayload,
+      nested: {
+        medicalNotes: "SYNTH_MED_NOTE",
+        allergies: "SYNTH_ALLERGY",
+        childFullName: "SYNTH_CHILD_NAME",
+        dateOfBirth: "2022-01-02",
+        safeCount: 3,
+        schedulerSecretConfigured: true,
+        items: [
+          {
+            label: "item-1",
+            otpCode: "777888",
+            smtp_pass: "SYNTH_ARRAY_SMTP",
+            deepArray: [
+              {
+                database_url: "postgresql://u:SYNTH_ARR_PW@host/db",
+                authHeader: "Bearer SYNTH_BEARER_TOKEN_ABC123",
+                keepMe: "visible",
+              },
+            ],
+          },
+          "redis://default:SYNTH_REDIS_PW@cache.example.local:6379",
+          "https://svcuser:SYNTH_URL_PASS@api.example.local/hook",
+        ],
+      },
+      circular: circularObj,
+      deep: deepObj,
+      emptyObj: {},
+      nullField: null,
+      nanField: Number.NaN,
+    };
+
+    const sanitizedComplex = sanitizeAuditState(complexInput);
+    assert.ok(sanitizedComplex);
+    const serializedComplex = JSON.stringify(sanitizedComplex);
+
+    for (const forbidden of [
+      "SYNTH_HMAC_1",
+      "SYNTH_HMAC_2",
+      "SYNTH_HMAC_3",
+      "SYNTH_HMAC_4",
+      "SYNTH_SESS_1",
+      "SYNTH_SESS_2",
+      "SYNTH_CSRF_1",
+      "SYNTH_SMTP_1",
+      "SYNTH_DB_PW",
+      "SYNTH_CRON_1",
+      "SYNTH_MED_NOTE",
+      "SYNTH_ALLERGY",
+      "SYNTH_CHILD_NAME",
+      "777888",
+      "SYNTH_ARRAY_SMTP",
+      "SYNTH_ARR_PW",
+      "SYNTH_BEARER_TOKEN_ABC123",
+      "SYNTH_REDIS_PW",
+      "SYNTH_URL_PASS",
+      "SYNTH_CYCLE_SESSION_TOKEN",
+      "SYNTH_DEEP_SMTP",
+    ]) {
+      assert.equal(
+        serializedComplex.includes(forbidden),
+        false,
+        `Sanitized audit state MUST NOT leak ${forbidden}`
+      );
+    }
+
+    assert.equal(sanitizedComplex.safeId, "booking-123");
+    assert.equal(
+      (sanitizedComplex.nested as Record<string, unknown>).safeCount,
+      3
+    );
+    assert.equal(
+      (sanitizedComplex.nested as Record<string, unknown>)
+        .schedulerSecretConfigured,
+      true
+    );
+    assert.equal(
+      (sanitizedComplex.circular as Record<string, unknown>).selfRef,
+      "[CIRCULAR]"
+    );
+    assert.equal(serializedComplex.includes("[MAX_DEPTH_EXCEEDED]"), true);
+    assert.equal(serializedComplex.includes("[REDACTED_REDIS_URI]"), true);
+    assert.equal(serializedComplex.includes("[REDACTED_CREDENTIALS]"), true);
+    assert.equal(serializedComplex.includes("Bearer [REDACTED_TOKEN]"), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(sanitizedComplex, "constructor"), false);
+    assert.equal(({} as Record<string, unknown>).polluted, undefined);
+    assert.deepEqual(sanitizedComplex.emptyObj, {});
+    assert.equal(sanitizedComplex.nullField, null);
+    assert.equal(sanitizedComplex.nanField, null);
+
+    // Null, empty, and non-object inputs to sanitizeAuditState
+    assert.equal(sanitizeAuditState(null), undefined);
+    assert.equal(sanitizeAuditState(undefined), undefined);
+    assert.equal(
+      sanitizeAuditState(["not", "an", "object"] as unknown as Record<string, unknown>),
+      undefined
+    );
+    assert.deepEqual(sanitizeAuditState({}), {});
+
+    // Oversized payload is bounded safely while preserving outcome/dedupe metadata
+    const oversizedPayload: Record<string, unknown> = {
+      outcome: "SUCCESS",
+      auditDedupeKey: "oversized-keep-key",
+      actorType: "ADMIN",
+    };
+    for (let i = 0; i < 40; i++) {
+      oversizedPayload[`chunk_${i}`] = "A".repeat(1_000);
+    }
+    const sanitizedOversized = sanitizeAuditState(oversizedPayload);
+    assert.ok(sanitizedOversized);
+    assert.equal(sanitizedOversized._truncatedPayload, true);
+    assert.equal(sanitizedOversized.outcome, "SUCCESS");
+    assert.equal(sanitizedOversized.auditDedupeKey, "oversized-keep-key");
+
+    // String sanitizer covers inline URIs, Bearer tokens, and key=value secrets
+    const sanitizedStr = sanitizeAuditString(
+      "Failed connecting to postgresql://admin:SYNTH_INLINE_PW@host/db with Bearer SYNTH_TOK_999 and smtp_pass=SYNTH_INLINE_SMTP"
+    );
+    assert.equal(sanitizedStr.includes("SYNTH_INLINE_PW"), false);
+    assert.equal(sanitizedStr.includes("SYNTH_TOK_999"), false);
+    assert.equal(sanitizedStr.includes("SYNTH_INLINE_SMTP"), false);
+
+    // recordAdminAuditLog never persists secrets from summary, previousState, or newState
+    const sanitizedAuditRow = await recordAdminAuditLog({
+      adminEmail: "superadmin@littlesteps.com",
+      action: "TEST_SANITIZATION_PERSISTENCE",
+      entityType: "SECURITY",
+      summary: "DB check postgresql://u:SYNTH_SUM_PW@db/x Bearer SYNTH_SUM_TOK",
+      previousState: {
+        arr: [{ ADMIN_OTP_HMAC_SECRET: "SYNTH_PREV_SECRET", keep: "yes" }],
+      },
+      newState: {
+        nested: [{ csrfToken: "SYNTH_NEW_CSRF", ok: true }],
+      },
+    });
+    const persistedAuditJson = JSON.stringify(sanitizedAuditRow);
+    assert.equal(persistedAuditJson.includes("SYNTH_SUM_PW"), false);
+    assert.equal(persistedAuditJson.includes("SYNTH_SUM_TOK"), false);
+    assert.equal(persistedAuditJson.includes("SYNTH_PREV_SECRET"), false);
+    assert.equal(persistedAuditJson.includes("SYNTH_NEW_CSRF"), false);
+
+    console.log("    [PASS] Recursive audit sanitizer matrix verified.");
+
+    // =========================================================================
+    // H5. Phase 4.3.1: Reserved Internal Platform Settings Protection & Metrics
+    // =========================================================================
+    console.log(
+      "H5. Testing Reserved Internal Platform Settings Protection, Audit Redaction & Outbox Metrics..."
+    );
+
+    assert.equal(isReservedSettingKey("ops:pending_security_audit_queue"), true);
+    assert.equal(isReservedSettingKey("OPS:pending_security_audit_queue"), true);
+    assert.equal(isReservedSettingKey("  ops : scheduled_maintenance_lease "), true);
+    assert.equal(isReservedSettingKey("ops.pending_security_audit_queue"), true);
+    assert.equal(isReservedSettingKey("ratelimit:provider_otp:1.2.3.4"), true);
+    assert.equal(isReservedSettingKey("RateLimit:admin_otp"), true);
+    assert.equal(isReservedSettingKey("internal:worker_state"), true);
+    assert.equal(isReservedSettingKey("security.otp_expiry_minutes"), false);
+    assert.equal(isReservedSettingKey("bookings.enforce_strict_capacity_guard"), false);
+    assert.equal(isReservedSettingCategory("RATE_LIMIT_INTERNAL"), true);
+    assert.equal(isReservedSettingCategory("ops_internal"), true);
+    assert.equal(isReservedSettingCategory("SECURITY"), false);
+
+    // Seed normal + internal operational settings rows directly in DB
+    await memoryDb.insert(platformSettings).values([
+      {
+        settingKey: "security.otp_expiry_minutes",
+        settingValue: 5,
+        category: "SECURITY",
+        description: "OTP expiry window",
+      },
+      {
+        settingKey: "ops:pending_security_audit_queue",
+        settingValue: { entries: [{ dedupeKey: "internal-audit-leak-check" }] },
+        category: "SECURITY",
+        description: "Legacy internal queue",
+      },
+      {
+        settingKey: "ops:scheduled_maintenance_lease",
+        settingValue: { runId: "lease-123", leaseExpiresAt: new Date().toISOString() },
+        category: "BOOKINGS",
+        description: "Internal lease",
+      },
+      {
+        settingKey: "ratelimit:provider_otp:10.0.0.1",
+        settingValue: { count: 4 },
+        category: "RATE_LIMIT_INTERNAL",
+        description: "Internal rate-limit counter",
+      },
+      {
+        settingKey: "legacy.hidden_internal_row",
+        settingValue: { secretState: true },
+        category: "RATE_LIMIT_INTERNAL",
+        description: "Internal-category row for category-spoofing guard test",
+      },
+    ]);
+
+    // Authenticate SUPER_ADMIN (has settings:manage + audit:read) for H5 API checks
+    resetAllRateLimitsForTests();
+    await memoryDb
+      .update(adminOtpChallenges)
+      .set({ invalidatedAt: new Date() })
+      .where(undefined);
+    const h5ReqOtp = await dispatchAdminApiRequest({
+      method: "POST",
+      segments: ["auth", "request-otp"],
+      query: {},
+      body: { email: "superadmin@littlesteps.com" },
+      cookies: {},
+      headers: {},
+      ipAddress: "10.50.0.1",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(h5ReqOtp.status, 200);
+    const h5Otp = interceptedEmails.at(-1)!.otpCode;
+    const h5Verify = await dispatchAdminApiRequest({
+      method: "POST",
+      segments: ["auth", "verify-otp"],
+      query: {},
+      body: { email: "superadmin@littlesteps.com", otp: h5Otp },
+      cookies: {},
+      headers: {},
+      ipAddress: "10.50.0.1",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(h5Verify.status, 200);
+    const h5SuperCookies = Object.fromEntries(
+      (h5Verify.cookiesToSet ?? []).map((c: CookieInstruction) => [c.name, c.value])
+    );
+    const h5SuperHeaders = {
+      [ADMIN_CSRF_HEADER_NAME]: h5SuperCookies[ADMIN_CSRF_COOKIE_NAME],
+    };
+
+    // GET /settings MUST return normal settings and hide ALL reserved internal rows
+    const getSettingsRes = await dispatchAdminApiRequest({
+      method: "GET",
+      segments: ["settings"],
+      query: {},
+      body: undefined,
+      cookies: h5SuperCookies,
+      headers: {},
+      ipAddress: "10.50.0.1",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(getSettingsRes.status, 200);
+    const visibleSettings = getSettingsRes.body.data as Array<{
+      settingKey: string;
+      category: string;
+    }>;
+    assert.equal(
+      visibleSettings.some((s) => s.settingKey === "security.otp_expiry_minutes"),
+      true
+    );
+    assert.equal(
+      visibleSettings.some((s) => s.settingKey.toLowerCase().startsWith("ops:")),
+      false,
+      "GET /settings must NEVER expose ops:* rows"
+    );
+    assert.equal(
+      visibleSettings.some((s) => s.settingKey.toLowerCase().startsWith("ratelimit:")),
+      false,
+      "GET /settings must NEVER expose ratelimit:* rows"
+    );
+    assert.equal(
+      visibleSettings.some((s) => s.category === "RATE_LIMIT_INTERNAL"),
+      false,
+      "GET /settings must NEVER expose RATE_LIMIT_INTERNAL rows"
+    );
+    assert.equal(
+      JSON.stringify(visibleSettings).includes("internal-audit-leak-check"),
+      false,
+      "Generic settings API must NEVER contain audit-queue payloads"
+    );
+
+    // Normal authorized PATCH succeeds AND its audit entry omits raw settingValue
+    const patchNormalRes = await dispatchAdminApiRequest({
+      method: "PATCH",
+      segments: ["settings"],
+      query: {},
+      body: {
+        settings: [
+          {
+            settingKey: "notifications.webhook_note",
+            settingValue: "SYNTH_RAW_SETTING_VALUE_DO_NOT_AUDIT",
+            category: "NOTIFICATIONS",
+          },
+        ],
+      },
+      cookies: h5SuperCookies,
+      headers: h5SuperHeaders,
+      ipAddress: "10.50.0.1",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(patchNormalRes.status, 200);
+    const settingsAudits = (
+      await memoryDb.select().from(adminAuditLogs)
+    ).filter((l) => l.action === "PLATFORM_SETTINGS_UPDATED");
+    const latestSettingsAudit = settingsAudits[settingsAudits.length - 1];
+    assert.ok(latestSettingsAudit);
+    assert.equal(
+      JSON.stringify(latestSettingsAudit).includes(
+        "SYNTH_RAW_SETTING_VALUE_DO_NOT_AUDIT"
+      ),
+      false,
+      "PLATFORM_SETTINGS_UPDATED audit record must NOT reveal raw setting values"
+    );
+    assert.ok(
+      Array.isArray(
+        (latestSettingsAudit.newState as Record<string, unknown>)?.updatedKeys
+      )
+    );
+
+    // Reserved keys, casing/whitespace variants, and category spoofing MUST be rejected (403)
+    const reservedAttempts = [
+      { settingKey: "ops:pending_security_audit_queue", settingValue: { entries: [] }, category: "GENERAL" },
+      { settingKey: "OPS:pending_security_audit_queue", settingValue: { entries: [] }, category: "SECURITY" },
+      { settingKey: "  ops : scheduled_maintenance_lease ", settingValue: {}, category: "BOOKINGS" },
+      { settingKey: "ops.scheduled_maintenance_telemetry", settingValue: {}, category: "GENERAL" },
+      { settingKey: "ratelimit:admin_otp:127.0.0.1", settingValue: { count: 0 }, category: "GENERAL" },
+      { settingKey: "legacy.hidden_internal_row", settingValue: { tampered: true }, category: "GENERAL" },
+    ];
+    for (const attempt of reservedAttempts) {
+      const blockedRes = await dispatchAdminApiRequest({
+        method: "PATCH",
+        segments: ["settings"],
+        query: {},
+        body: { settings: [attempt] },
+        cookies: h5SuperCookies,
+        headers: h5SuperHeaders,
+        ipAddress: "10.50.0.1",
+        userAgent: "Phase431SettingsTest/1.0",
+      });
+      assert.equal(
+        blockedRes.status,
+        403,
+        `Reserved setting update ${attempt.settingKey} must return HTTP 403, got ${blockedRes.status}`
+      );
+    }
+
+    // Direct service call attempting reserved category spoofing also rejected with 403
+    let categorySpoofBlocked = false;
+    try {
+      await updateAdminPlatformSettings({
+        settings: [
+          {
+            settingKey: "general.spoofed_category",
+            settingValue: true,
+            category: "RATE_LIMIT_INTERNAL",
+          },
+        ],
+        admin: {
+          id: fixtures.superAdmin.id,
+          email: fixtures.superAdmin.email,
+          name: fixtures.superAdmin.name,
+          role: "SUPER_ADMIN",
+          status: "ACTIVE",
+          department: "Ops",
+          title: "Super Admin",
+          permissions: [...ALL_ADMIN_PERMISSIONS],
+          sessionId: crypto.randomUUID(),
+          csrfToken: "csrf",
+          lastLoginAt: null,
+          sessionExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      });
+    } catch (err) {
+      categorySpoofBlocked = (err as { statusCode?: number }).statusCode === 403;
+    }
+    assert.equal(categorySpoofBlocked, true);
+
+    // Restricted diagnostic endpoint GET /audit-logs/outbox-metrics: authorized succeeds, unauthorized fails
+    const metricsAuthRes = await dispatchAdminApiRequest({
+      method: "GET",
+      segments: ["audit-logs", "outbox-metrics"],
+      query: {},
+      body: undefined,
+      cookies: h5SuperCookies,
+      headers: {},
+      ipAddress: "10.50.0.1",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(metricsAuthRes.status, 200);
+    const metricsData = metricsAuthRes.body.data as Record<string, unknown>;
+    assert.equal(typeof metricsData.pendingCount, "number");
+    assert.equal(typeof metricsData.deadLetterCount, "number");
+    assert.equal(
+      JSON.stringify(metricsData).includes("internal-audit-leak-check"),
+      false
+    );
+
+    // Authenticate restrictedAdmin (no audit:read) to confirm strict 403 RBAC denial
+    resetAllRateLimitsForTests();
+    await memoryDb
+      .update(adminOtpChallenges)
+      .set({ invalidatedAt: new Date() })
+      .where(undefined);
+    const h5ResReq = await dispatchAdminApiRequest({
+      method: "POST",
+      segments: ["auth", "request-otp"],
+      query: {},
+      body: { email: fixtures.restrictedAdmin.email },
+      cookies: {},
+      headers: {},
+      ipAddress: "10.50.0.2",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(h5ResReq.status, 200);
+    const h5ResOtp = interceptedEmails.at(-1)!.otpCode;
+    const h5ResVerify = await dispatchAdminApiRequest({
+      method: "POST",
+      segments: ["auth", "verify-otp"],
+      query: {},
+      body: { email: fixtures.restrictedAdmin.email, otp: h5ResOtp },
+      cookies: {},
+      headers: {},
+      ipAddress: "10.50.0.2",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(h5ResVerify.status, 200);
+    const h5RestrictedCookies = Object.fromEntries(
+      (h5ResVerify.cookiesToSet ?? []).map((c: CookieInstruction) => [c.name, c.value])
+    );
+
+    const metricsDeniedRes = await dispatchAdminApiRequest({
+      method: "GET",
+      segments: ["audit-logs", "outbox-metrics"],
+      query: {},
+      body: undefined,
+      cookies: h5RestrictedCookies,
+      headers: {},
+      ipAddress: "10.50.0.2",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(
+      metricsDeniedRes.status,
+      403,
+      "Admin without audit:read permission must be denied internal outbox diagnostics"
+    );
+
+    const metricsUnauthRes = await dispatchAdminApiRequest({
+      method: "GET",
+      segments: ["audit-logs", "outbox-metrics"],
+      query: {},
+      body: undefined,
+      cookies: {},
+      headers: {},
+      ipAddress: "10.50.0.3",
+      userAgent: "Phase431SettingsTest/1.0",
+    });
+    assert.equal(metricsUnauthRes.status, 401);
+
+    console.log(
+      "    [PASS] Reserved internal platform settings isolation, audit redaction, and outbox metrics RBAC verified."
     );
 
     console.log(

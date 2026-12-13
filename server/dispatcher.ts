@@ -72,6 +72,7 @@ import {
   verifyAdminOtpAndCreateSession,
 } from "./services/admin-auth.service";
 import { recordAdminAuditLog } from "./services/audit.service";
+import { getSecurityAuditOutboxMetrics } from "./services/security-audit-reliability.service";
 import {
   checkInChild,
   checkOutChild,
@@ -2768,6 +2769,12 @@ export async function dispatchAdminApiRequest(
         limit: req.query.limit ? Number(req.query.limit) : 100,
       });
       return { status: 200, body: { success: true, data: logs } };
+    }
+
+    if (routeKey === "GET /audit-logs/outbox-metrics") {
+      await requireAdminPermission(admin, "audit:read", req, routeKey);
+      const metrics = await getSecurityAuditOutboxMetrics();
+      return { status: 200, body: { success: true, data: metrics } };
     }
 
     if (routeKey === "GET /settings") {

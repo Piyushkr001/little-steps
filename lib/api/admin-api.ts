@@ -1643,6 +1643,18 @@ export interface AdminEmergencyPickupRequest {
   updatedAt: string;
 }
 
+export interface AdminSecurityAuditOutboxMetrics {
+  pendingCount: number;
+  processingCount: number;
+  retryScheduledCount: number;
+  deliveredCount: number;
+  deadLetterCount: number;
+  inMemoryDegradedCount: number;
+  oldestPendingAgeSeconds: number | null;
+  lastSuccessfulFlushAt: string | null;
+  lastFailedFlushAt: string | null;
+}
+
 export interface AdminMaintenanceTelemetry {
   pendingOutboxCount: number;
   retryableOutboxCount: number;
@@ -1658,6 +1670,7 @@ export interface AdminMaintenanceTelemetry {
   lastExpiredEmergencyRequestsCount: number;
   lastErrorSummary: string | null;
   schedulerSecretConfigured: boolean;
+  securityAuditOutbox?: AdminSecurityAuditOutboxMetrics;
 }
 
 export interface AdminNotificationOutboxItem {

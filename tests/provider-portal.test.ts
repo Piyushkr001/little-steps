@@ -23,6 +23,7 @@ import {
   providers,
   providerSessions,
   providerVerifications,
+  securityAuditOutbox,
   userRoles,
   users,
   verificationDocuments,
@@ -84,9 +85,12 @@ import {
   verifyProviderOtpAndCreateSession,
 } from "../server/services/provider-auth.service";
 import {
+  enqueueSecurityAuditOutbox,
   flushPendingSecurityAudits,
   getPendingSecurityAuditCount,
+  getSecurityAuditOutboxMetrics,
   PENDING_SECURITY_AUDIT_QUEUE_KEY,
+  reconcileLegacySecurityAuditQueue,
   recordSecurityCriticalAuditWithRetry,
   resetPendingSecurityAuditsForTests,
 } from "../server/services/security-audit-reliability.service";
@@ -3576,11 +3580,13 @@ async function runProviderPortalSuite() {
     }
 
     // =========================================================================
-    // PA17: Durable Security Audit Retry Queue & Deduplication (Phase 4.3 Priority 4)
+    // PA17: Durable Security Audit Outbox, Deduplication & Sanitization (Phase 4.3 / 4.3.1)
     // =========================================================================
-    console.log("PA17. Bounded Durable Security Audit Retry & Deduplication...");
+    console.log("PA17. Durable PostgreSQL Security Audit Outbox, Deduplication & Sanitization...");
     resetPendingSecurityAuditsForTests();
-    // Clear any prior pending queue rows from PA12 before testing clean retry lifecycle
+    // Clear any prior outbox or legacy queue rows from PA12 before testing clean retry lifecycle
+    const outboxTbl = mem.tables.get(securityAuditOutbox)!;
+    outboxTbl.length = 0;
     const settingsTbl = mem.tables.get(platformSettings)!;
     for (let i = settingsTbl.length - 1; i >= 0; i--) {
       if (settingsTbl[i]!.settingKey === PENDING_SECURITY_AUDIT_QUEUE_KEY) {
@@ -3603,6 +3609,7 @@ async function runProviderPortalSuite() {
           actorRole: "PROVIDER",
           providerId: providerAId,
           otpCode: "999999", // MUST be stripped by sanitizer before queueing!
+          nestedArray: [{ smtp_pass: "SYNTH_SMTP_PASS_PA17", safeFlag: true }],
         },
       },
       contextLabel: "p43_retry_test",
@@ -3614,33 +3621,62 @@ async function runProviderPortalSuite() {
     assert.equal(queuedRes.delivered, false);
     assert.equal(queuedRes.queuedForRetry, true);
     assert.equal(queuedRes.queueBackend, "database");
+    assert.equal(queuedRes.durable, true);
     assert.equal(await getPendingSecurityAuditCount(), 1);
 
-    // Ensure sensitive OTP key was stripped BEFORE queuing to platform_settings
-    const persistedQueueRow = settingsTbl.find(
-      (s) => s.settingKey === PENDING_SECURITY_AUDIT_QUEUE_KEY
-    );
-    assert.ok(persistedQueueRow);
+    // Ensure event is queued in dedicated `security_audit_outbox` (NEVER `platform_settings`)
     assert.equal(
-      JSON.stringify(persistedQueueRow.settingValue).includes("999999"),
+      settingsTbl.some((s) => s.settingKey === PENDING_SECURITY_AUDIT_QUEUE_KEY),
       false,
-      "Queued retry entries must NEVER persist plaintext OTPs or secrets"
+      "New pending security audit events must use security_audit_outbox, not platform_settings"
+    );
+    const persistedOutboxRow = outboxTbl.find(
+      (r) => r.dedupeKey === testDedupeKey
+    );
+    assert.ok(persistedOutboxRow);
+    assert.equal(persistedOutboxRow.status, "PENDING");
+    assert.equal(
+      JSON.stringify(persistedOutboxRow.safePayload).includes("999999"),
+      false,
+      "Queued outbox entries must NEVER persist plaintext OTPs or secrets"
+    );
+    assert.equal(
+      JSON.stringify(persistedOutboxRow.safePayload).includes("SYNTH_SMTP_PASS_PA17"),
+      false,
+      "Nested array secrets must be stripped before outbox persistence"
     );
 
-    // Flush recovers queued audit into admin_audit_logs cleanly
+    // Flush recovers queued audit into admin_audit_logs atomically and marks outbox DELIVERED
     const flush1 = await flushPendingSecurityAudits();
     assert.equal(flush1.delivered, 1);
     assert.equal(flush1.remainingPending, 0);
+    assert.equal(persistedOutboxRow.status, "DELIVERED");
     const deliveredRows = mem.tables
       .get(adminAuditLogs)!
-      .filter(
-        (r) =>
-          (r.newState as Record<string, unknown> | null)?.auditDedupeKey ===
-          testDedupeKey
-      );
+      .filter((r) => r.eventDedupeKey === testDedupeKey);
     assert.equal(deliveredRows.length, 1);
 
-    // Re-queueing same dedupeKey and flushing MUST skip duplicate (never insert 2nd row!)
+    // Duplicate enqueue of same dedupeKey is blocked cleanly at outbox uniqueness boundary
+    const dupEnqueue = await enqueueSecurityAuditOutbox({
+      input: {
+        adminUserId: providerAUserId,
+        adminEmail: "alice@sunrisedaycare.test",
+        action: "PROVIDER_LOGOUT",
+        entityType: "PROVIDER_AUTH",
+        entityId: providerAId,
+        summary: "Duplicate enqueue attempt",
+        outcome: "SUCCESS",
+        newState: { providerId: providerAId },
+      },
+      contextLabel: "p43_dedupe_test",
+      dedupeKey: testDedupeKey,
+    });
+    assert.equal(dupEnqueue.duplicate, true);
+    assert.equal(dupEnqueue.enqueued, false);
+
+    // Even if a distinct outbox row references an already-persisted admin_audit_logs eventDedupeKey,
+    // flush detects the duplicate cleanly without creating a 2nd audit row!
+    const prePersistedKey = `p43-prepersisted-${crypto.randomUUID()}`;
     await recordSecurityCriticalAuditWithRetry({
       input: {
         adminUserId: providerAUserId,
@@ -3648,20 +3684,75 @@ async function runProviderPortalSuite() {
         action: "PROVIDER_LOGOUT",
         entityType: "PROVIDER_AUTH",
         entityId: providerAId,
-        summary: "Duplicate retry attempt",
+        summary: "Direct persisted event before outbox replay",
         outcome: "SUCCESS",
         newState: { providerId: providerAId },
       },
-      contextLabel: "p43_dedupe_test",
-      dedupeKey: testDedupeKey,
-      logger: async () => {
-        throw new Error("Simulated retry enqueue");
+      contextLabel: "p43_direct_first",
+      dedupeKey: prePersistedKey,
+    });
+    await enqueueSecurityAuditOutbox({
+      input: {
+        adminUserId: providerAUserId,
+        adminEmail: "alice@sunrisedaycare.test",
+        action: "PROVIDER_LOGOUT",
+        entityType: "PROVIDER_AUTH",
+        entityId: providerAId,
+        summary: "Outbox replay for already-persisted audit event",
+        outcome: "SUCCESS",
+        newState: { providerId: providerAId },
       },
+      contextLabel: "p43_replay_test",
+      dedupeKey: prePersistedKey,
     });
     const flushDup = await flushPendingSecurityAudits();
     assert.equal(flushDup.skippedDuplicates, 1);
     assert.equal(flushDup.delivered, 0);
     assert.equal(flushDup.remainingPending, 0);
+    assert.equal(
+      mem.tables.get(adminAuditLogs)!.filter((r) => r.eventDedupeKey === prePersistedKey).length,
+      1
+    );
+
+    // Legacy reconciliation migrates any residual legacy JSON queue entries idempotently
+    const legacyKey = `p43-legacy-${crypto.randomUUID()}`;
+    settingsTbl.push({
+      id: crypto.randomUUID(),
+      settingKey: PENDING_SECURITY_AUDIT_QUEUE_KEY,
+      settingValue: {
+        entries: [
+          {
+            dedupeKey: legacyKey,
+            contextLabel: "legacy_test",
+            attempts: 1,
+            maxAttempts: 5,
+            input: {
+              adminUserId: providerAUserId,
+              adminEmail: "alice@sunrisedaycare.test",
+              action: "PROVIDER_LOGOUT",
+              entityType: "PROVIDER_AUTH",
+              entityId: providerAId,
+              summary: "Legacy JSON queue entry",
+              outcome: "SUCCESS",
+              newState: { providerId: providerAId, database_url: "postgresql://u:p@host/db" },
+            },
+          },
+        ],
+      },
+      category: "SECURITY",
+      description: "Synthetic legacy queue row",
+      updatedAt: new Date(),
+    });
+    const rec1 = await reconcileLegacySecurityAuditQueue();
+    assert.equal(rec1.reconciled, 1);
+    assert.equal(rec1.remainingLegacy, 0);
+    const rec2 = await reconcileLegacySecurityAuditQueue();
+    assert.equal(rec2.reconciled, 0);
+    const flushLegacy = await flushPendingSecurityAudits();
+    assert.equal(flushLegacy.delivered, 1);
+    const outboxMetrics = await getSecurityAuditOutboxMetrics();
+    assert.ok(outboxMetrics.deliveredCount >= 3);
+    assert.equal(outboxMetrics.pendingCount, 0);
 
     // Session revocation audit event works cleanly
     await revokeProviderSession({

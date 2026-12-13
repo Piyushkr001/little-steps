@@ -31,6 +31,7 @@ import {
   providers,
   providerSessions,
   providerVerifications,
+  securityAuditOutbox,
   userRoles,
   users,
   verificationDocuments,
@@ -271,6 +272,7 @@ export function createPhase3MemoryDb() {
     [disputes, []],
     [notifications, []],
     [adminAuditLogs, []],
+    [securityAuditOutbox, []],
     [platformSettings, []],
   ]);
 
@@ -531,263 +533,304 @@ export function createPhase3MemoryDb() {
     insert(table: object) {
       return {
         values(raw: Row | Row[]) {
-          if (failNextInsertOn === table) {
-            failNextInsertOn = null;
-            const err = new Error("Simulated Phase 3 DB insert failure inside transaction");
-            return {
-              returning: () => Promise.reject(err),
-              then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
-                Promise.reject(err).then(undefined, fail),
-            };
-          }
           const items = Array.isArray(raw) ? raw : [raw];
-          const now = new Date();
-          const created: Row[] = [];
-          for (const item of items) {
-            const rec: Row = {
-              id: (item.id as string) || crypto.randomUUID(),
-              createdAt: (item.createdAt as Date) || now,
-              updatedAt: (item.updatedAt as Date) || now,
-              ...item,
-            };
-            // Default nullable schema fields to null if omitted so match/select work accurately
-            if (table === bookings) {
-              rec.hasConflict ??= false;
-              rec.staffingFlagged ??= false;
-              rec.staffingFlagReason ??= null;
-              rec.cancellationReason ??= null;
-              rec.cancelledAt ??= null;
-              rec.expiredAt ??= null;
-              rec.checkedInAt ??= null;
-              rec.checkedOutAt ??= null;
-              rec.notes ??= null;
-              rec.pricingSnapshot ??= null;
-              rec.currency ??= null;
-              rec.ageGroup ??= null;
-              rec.idempotencyKey ??= null;
-              rec.paymentStatus ??= "PENDING";
-            } else if (table === centers) {
-              rec.timezone ??= null;
-              rec.overnightEnabled ??= false;
-              rec.is24x7 ??= false;
-              rec.currency ??= null;
-              rec.currentOccupancy ??= 0;
-              rec.approvedCapacity ??= 20;
-              rec.verificationExpiresAt ??= null;
-              rec.operatingHours ??= {};
-              rec.ageGroupsSupported ??= [];
-            } else if (table === caregivers) {
-              rec.isActive ??= true;
-              rec.backgroundCheckStatus ??= "NOT_VERIFIED";
-              rec.verificationExpiresAt ??= null;
-              rec.certifications ??= [];
-            } else if (table === bookingAllocations) {
-              rec.capacityUnits ??= 1;
-              rec.holdExpiresAt ??= null;
-              rec.releasedAt ??= null;
-              rec.releaseReason ??= null;
-            } else if (table === centerAvailabilityExceptions) {
-              rec.isActive ??= true;
-              rec.reducedCapacity ??= null;
-              rec.specialOpenTime ??= null;
-              rec.specialCloseTime ??= null;
-              rec.blocksOvernight ??= false;
-              rec.overrideMetadata ??= {};
-            } else if (table === centerAvailabilityRules) {
-              rec.isClosed ??= false;
-              rec.supportsOvernight ??= false;
-              rec.supportedCareTypes ??= [];
-              rec.minAdvanceMinutes ??= 0;
-              rec.bookingCutoffMinutes ??= 0;
-              rec.isActive ??= true;
-            } else if (table === children) {
-              rec.dateOfBirth ??= null;
-              rec.ageVerifiedAt ??= null;
-              rec.ageVerificationSource ??= null;
-              rec.medicalNotes ??= null;
-              rec.allergies ??= null;
-              rec.specialNeeds ??= null;
-            } else if (table === centerBookingPolicies) {
-              rec.policyVersion ??= 1;
-              rec.minimumCharge ??= "0.00";
-              rec.roundingIncrementMinutes ??= 15;
-              rec.checkInEarlyGraceMinutes ??= 15;
-              rec.checkInLateGraceMinutes ??= 30;
-              rec.checkOutGraceMinutes ??= 15;
-              rec.noShowCutoffMinutes ??= 60;
-              rec.cancellationCutoffMinutes ??= 120;
-              rec.modificationCutoffMinutes ??= 120;
-              rec.holdDurationMinutes ??= 15;
-              rec.staffingAssignmentMode ??= "ROSTER_RATIO_WITH_OPTIONAL_NAMED";
-              rec.overnightSafetyPolicyVerified ??= false;
-            } else if (table === caregiverShifts) {
-              rec.status ??= "SCHEDULED";
-              rec.breaks ??= [];
-              rec.supportedAgeGroups ??= [];
-            } else if (table === caregiverAssignments) {
-              rec.shiftId ??= null;
-            } else if (table === attendanceEvents) {
-              rec.pickupVerified ??= false;
-              rec.authorizedPickupId ??= null;
-              rec.overrideApprovedBy ??= null;
-              rec.emergencyApprovalRequestId ??= null;
-              rec.overrideReason ??= null;
-              rec.correctsEventId ??= null;
-              rec.correctionMetadata ??= null;
-              rec.idempotencyKey ??= null;
-              if (rec.emergencyApprovalRequestId) {
-                const dupEmerg = getRows(attendanceEvents).some(
-                  (r) =>
-                    r.emergencyApprovalRequestId ===
-                    rec.emergencyApprovalRequestId
-                );
-                if (dupEmerg) {
-                  const pgErr = Object.assign(
-                    new Error(
-                      "duplicate key value violates unique constraint attendance_events_emerg_req_unique_idx"
-                    ),
-                    { code: "23505" }
-                  );
-                  return {
-                    returning: () => Promise.reject(pgErr),
-                    then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
-                      Promise.reject(pgErr).then(undefined, fail),
-                  };
-                }
-              }
-            } else if (table === authorizedPickups) {
-              rec.centerId ??= null;
-              rec.contactPhone ??= null;
-              rec.pinHash ??= null;
-              rec.guardianChallengeHash ??= null;
-              rec.guardianChallengeExpiresAt ??= null;
-              rec.challengeVersion ??= 1;
-              rec.guardianChallengeAttempts ??= 0;
-              rec.guardianChallengeMaxAttempts ??= 5;
-              rec.guardianChallengeLockedAt ??= null;
-              rec.guardianChallengeLastSentAt ??= null;
-              rec.guardianOtpDeliveryStatus ??= "NONE";
-              rec.guardianOtpDeliveryError ??= null;
-              rec.guardianConfirmedAt ??= null;
-              rec.expiresAt ??= null;
-              rec.revokedAt ??= null;
-              rec.revokedBy ??= null;
-              rec.revokedReason ??= null;
-            } else if (table === guardianVerificationOutbox) {
-              rec.deliveryStatus ??= "PENDING";
-              rec.attempts ??= 0;
-              rec.lastAttemptAt ??= null;
-              rec.sentAt ??= null;
-              rec.lastError ??= null;
-              rec.requestedByUserId ??= null;
-            } else if (table === emergencyPickupApprovalRequests) {
-              rec.verificationMethod ??= "GOVERNMENT_ID";
-              rec.identityDocumentVerified ??= false;
-              rec.status ??= "PENDING_SECOND_APPROVAL";
-              rec.secondAdminId ??= null;
-              rec.reviewDecision ??= null;
-              rec.reviewNotes ??= null;
-              rec.secondAdminStepUpVerified ??= false;
-              rec.reviewedAt ??= null;
-              rec.consumedAt ??= null;
-              rec.consumedByAdminId ??= null;
-            } else if (table === bookingOperationIdempotency) {
-              rec.providerId ??= null;
-              rec.centerId ??= null;
-              const dup = getRows(bookingOperationIdempotency).some(
-                (r) =>
-                  r.actorId === rec.actorId &&
-                  r.idempotencyKey === rec.idempotencyKey
-              );
-              if (dup) {
-                const pgErr = Object.assign(
-                  new Error("duplicate key value violates unique constraint booking_op_idemp_actor_key_idx"),
-                  { code: "23505" }
-                );
-                return {
-                  returning: () => Promise.reject(pgErr),
-                  then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
-                    Promise.reject(pgErr).then(undefined, fail),
-                };
-              }
-            } else if (table === bookingNotificationOutbox) {
-              rec.status ??= "PENDING";
-              rec.inAppStatus ??= "PENDING";
-              rec.inAppDeliveredAt ??= null;
-              rec.emailStatus ??= "PENDING";
-              rec.attempts ??= 0;
-              rec.emailAttempts ??= 0;
-              rec.maxAttempts ??= 5;
-              rec.nextAttemptAt ??= now;
-              rec.claimedByWorkerId ??= null;
-              rec.claimedAt ??= null;
-              rec.leaseExpiresAt ??= null;
-              rec.deliveredAt ??= null;
-              rec.lastError ??= null;
-            } else if (table === providerOtpChallenges) {
-              rec.attempts ??= 0;
-              rec.maxAttempts ??= 5;
-              rec.resendCount ??= 0;
-              rec.consumedAt ??= null;
-              rec.invalidatedAt ??= null;
-              rec.ipAddress ??= null;
-              rec.userAgent ??= null;
-            } else if (table === providerSessions) {
-              rec.revokedAt ??= null;
-              rec.revokedReason ??= null;
-              rec.ipAddress ??= null;
-              rec.userAgent ??= null;
-              rec.lastActiveAt ??= now;
-              const dupTok = getRows(providerSessions).some(
-                (r) => r.sessionTokenHash === rec.sessionTokenHash
-              );
-              if (dupTok) {
-                const pgErr = Object.assign(
-                  new Error(
-                    "duplicate key value violates unique constraint provider_sessions_token_hash_idx"
-                  ),
-                  { code: "23505" }
-                );
-                return {
-                  returning: () => Promise.reject(pgErr),
-                  then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
-                    Promise.reject(pgErr).then(undefined, fail),
-                };
-              }
-            } else if (table === notifications) {
-              rec.sourceOutboxId ??= null;
-              if (rec.sourceOutboxId) {
-                const dup = getRows(notifications).some(
-                  (r) => r.sourceOutboxId === rec.sourceOutboxId
-                );
-                if (dup) {
-                  const pgErr = Object.assign(
-                    new Error("duplicate key value violates unique constraint notifications_source_outbox_unique_idx"),
-                    { code: "23505" }
-                  );
-                  return {
-                    returning: () => Promise.reject(pgErr),
-                    then: (_ok: unknown, fail?: (e: unknown) => unknown) =>
-                      Promise.reject(pgErr).then(undefined, fail),
-                  };
-                }
-              }
+          let executed = false;
+          let cachedPromise: Promise<Row[]> | null = null;
+
+          const runInsert = (ignoreConflict: boolean): Promise<Row[]> => {
+            if (executed && cachedPromise) {
+              return cachedPromise;
             }
+            executed = true;
+
+            if (failNextInsertOn === table) {
+              failNextInsertOn = null;
+              const err = new Error(
+                "Simulated Phase 3 DB insert failure inside transaction"
+              );
+              cachedPromise = Promise.reject(err);
+              return cachedPromise;
+            }
+
+            const now = new Date();
+            const created: Row[] = [];
             const targetRows = getRows(table);
-            targetRows.push(rec);
-            if (txCtx) {
-              txCtx.undoLog.push(() => {
-                const idx = targetRows.indexOf(rec);
-                if (idx !== -1) targetRows.splice(idx, 1);
-              });
+
+            for (const item of items) {
+              const rec: Row = {
+                id: (item.id as string) || crypto.randomUUID(),
+                createdAt: (item.createdAt as Date) || now,
+                updatedAt: (item.updatedAt as Date) || now,
+                ...item,
+              };
+              let conflictMsg: string | null = null;
+
+              // Default nullable schema fields to null if omitted so match/select work accurately
+              if (table === bookings) {
+                rec.hasConflict ??= false;
+                rec.staffingFlagged ??= false;
+                rec.staffingFlagReason ??= null;
+                rec.cancellationReason ??= null;
+                rec.cancelledAt ??= null;
+                rec.expiredAt ??= null;
+                rec.checkedInAt ??= null;
+                rec.checkedOutAt ??= null;
+                rec.notes ??= null;
+                rec.pricingSnapshot ??= null;
+                rec.currency ??= null;
+                rec.ageGroup ??= null;
+                rec.idempotencyKey ??= null;
+                rec.paymentStatus ??= "PENDING";
+              } else if (table === centers) {
+                rec.timezone ??= null;
+                rec.overnightEnabled ??= false;
+                rec.is24x7 ??= false;
+                rec.currency ??= null;
+                rec.currentOccupancy ??= 0;
+                rec.approvedCapacity ??= 20;
+                rec.verificationExpiresAt ??= null;
+                rec.operatingHours ??= {};
+                rec.ageGroupsSupported ??= [];
+              } else if (table === caregivers) {
+                rec.isActive ??= true;
+                rec.backgroundCheckStatus ??= "NOT_VERIFIED";
+                rec.verificationExpiresAt ??= null;
+                rec.certifications ??= [];
+              } else if (table === bookingAllocations) {
+                rec.capacityUnits ??= 1;
+                rec.holdExpiresAt ??= null;
+                rec.releasedAt ??= null;
+                rec.releaseReason ??= null;
+              } else if (table === centerAvailabilityExceptions) {
+                rec.isActive ??= true;
+                rec.reducedCapacity ??= null;
+                rec.specialOpenTime ??= null;
+                rec.specialCloseTime ??= null;
+                rec.blocksOvernight ??= false;
+                rec.overrideMetadata ??= {};
+              } else if (table === centerAvailabilityRules) {
+                rec.isClosed ??= false;
+                rec.supportsOvernight ??= false;
+                rec.supportedCareTypes ??= [];
+                rec.minAdvanceMinutes ??= 0;
+                rec.bookingCutoffMinutes ??= 0;
+                rec.isActive ??= true;
+              } else if (table === children) {
+                rec.dateOfBirth ??= null;
+                rec.ageVerifiedAt ??= null;
+                rec.ageVerificationSource ??= null;
+                rec.medicalNotes ??= null;
+                rec.allergies ??= null;
+                rec.specialNeeds ??= null;
+              } else if (table === centerBookingPolicies) {
+                rec.policyVersion ??= 1;
+                rec.minimumCharge ??= "0.00";
+                rec.roundingIncrementMinutes ??= 15;
+                rec.checkInEarlyGraceMinutes ??= 15;
+                rec.checkInLateGraceMinutes ??= 30;
+                rec.checkOutGraceMinutes ??= 15;
+                rec.noShowCutoffMinutes ??= 60;
+                rec.cancellationCutoffMinutes ??= 120;
+                rec.modificationCutoffMinutes ??= 120;
+                rec.holdDurationMinutes ??= 15;
+                rec.staffingAssignmentMode ??= "ROSTER_RATIO_WITH_OPTIONAL_NAMED";
+                rec.overnightSafetyPolicyVerified ??= false;
+              } else if (table === caregiverShifts) {
+                rec.status ??= "SCHEDULED";
+                rec.breaks ??= [];
+                rec.supportedAgeGroups ??= [];
+              } else if (table === caregiverAssignments) {
+                rec.shiftId ??= null;
+              } else if (table === attendanceEvents) {
+                rec.pickupVerified ??= false;
+                rec.authorizedPickupId ??= null;
+                rec.overrideApprovedBy ??= null;
+                rec.emergencyApprovalRequestId ??= null;
+                rec.overrideReason ??= null;
+                rec.correctsEventId ??= null;
+                rec.correctionMetadata ??= null;
+                rec.idempotencyKey ??= null;
+                if (
+                  rec.emergencyApprovalRequestId &&
+                  targetRows.some(
+                    (r) =>
+                      r.emergencyApprovalRequestId ===
+                      rec.emergencyApprovalRequestId
+                  )
+                ) {
+                  conflictMsg =
+                    "duplicate key value violates unique constraint attendance_events_emerg_req_unique_idx";
+                }
+              } else if (table === authorizedPickups) {
+                rec.centerId ??= null;
+                rec.contactPhone ??= null;
+                rec.pinHash ??= null;
+                rec.guardianChallengeHash ??= null;
+                rec.guardianChallengeExpiresAt ??= null;
+                rec.challengeVersion ??= 1;
+                rec.guardianChallengeAttempts ??= 0;
+                rec.guardianChallengeMaxAttempts ??= 5;
+                rec.guardianChallengeLockedAt ??= null;
+                rec.guardianChallengeLastSentAt ??= null;
+                rec.guardianOtpDeliveryStatus ??= "NONE";
+                rec.guardianOtpDeliveryError ??= null;
+                rec.guardianConfirmedAt ??= null;
+                rec.expiresAt ??= null;
+                rec.revokedAt ??= null;
+                rec.revokedBy ??= null;
+                rec.revokedReason ??= null;
+              } else if (table === guardianVerificationOutbox) {
+                rec.deliveryStatus ??= "PENDING";
+                rec.attempts ??= 0;
+                rec.lastAttemptAt ??= null;
+                rec.sentAt ??= null;
+                rec.lastError ??= null;
+                rec.requestedByUserId ??= null;
+              } else if (table === emergencyPickupApprovalRequests) {
+                rec.verificationMethod ??= "GOVERNMENT_ID";
+                rec.identityDocumentVerified ??= false;
+                rec.status ??= "PENDING_SECOND_APPROVAL";
+                rec.secondAdminId ??= null;
+                rec.reviewDecision ??= null;
+                rec.reviewNotes ??= null;
+                rec.secondAdminStepUpVerified ??= false;
+                rec.reviewedAt ??= null;
+                rec.consumedAt ??= null;
+                rec.consumedByAdminId ??= null;
+              } else if (table === bookingOperationIdempotency) {
+                rec.providerId ??= null;
+                rec.centerId ??= null;
+                if (
+                  targetRows.some(
+                    (r) =>
+                      r.actorId === rec.actorId &&
+                      r.idempotencyKey === rec.idempotencyKey
+                  )
+                ) {
+                  conflictMsg =
+                    "duplicate key value violates unique constraint booking_op_idemp_actor_key_idx";
+                }
+              } else if (table === bookingNotificationOutbox) {
+                rec.status ??= "PENDING";
+                rec.inAppStatus ??= "PENDING";
+                rec.inAppDeliveredAt ??= null;
+                rec.emailStatus ??= "PENDING";
+                rec.attempts ??= 0;
+                rec.emailAttempts ??= 0;
+                rec.maxAttempts ??= 5;
+                rec.nextAttemptAt ??= now;
+                rec.claimedByWorkerId ??= null;
+                rec.claimedAt ??= null;
+                rec.leaseExpiresAt ??= null;
+                rec.deliveredAt ??= null;
+                rec.lastError ??= null;
+              } else if (table === providerOtpChallenges) {
+                rec.attempts ??= 0;
+                rec.maxAttempts ??= 5;
+                rec.resendCount ??= 0;
+                rec.consumedAt ??= null;
+                rec.invalidatedAt ??= null;
+                rec.ipAddress ??= null;
+                rec.userAgent ??= null;
+              } else if (table === providerSessions) {
+                rec.revokedAt ??= null;
+                rec.revokedReason ??= null;
+                rec.ipAddress ??= null;
+                rec.userAgent ??= null;
+                rec.lastActiveAt ??= now;
+                if (
+                  targetRows.some(
+                    (r) => r.sessionTokenHash === rec.sessionTokenHash
+                  )
+                ) {
+                  conflictMsg =
+                    "duplicate key value violates unique constraint provider_sessions_token_hash_idx";
+                }
+              } else if (table === notifications) {
+                rec.sourceOutboxId ??= null;
+                if (
+                  rec.sourceOutboxId &&
+                  targetRows.some((r) => r.sourceOutboxId === rec.sourceOutboxId)
+                ) {
+                  conflictMsg =
+                    "duplicate key value violates unique constraint notifications_source_outbox_unique_idx";
+                }
+              } else if (table === adminAuditLogs) {
+                rec.eventDedupeKey ??= null;
+                if (
+                  rec.eventDedupeKey &&
+                  targetRows.some((r) => r.eventDedupeKey === rec.eventDedupeKey)
+                ) {
+                  conflictMsg =
+                    "duplicate key value violates unique constraint admin_audit_logs_event_dedupe_key_unique_idx";
+                }
+              } else if (table === securityAuditOutbox) {
+                rec.entityId ??= null;
+                rec.actorUserId ??= null;
+                rec.actorType ??= "SYSTEM";
+                rec.contextLabel ??= "security_audit";
+                rec.status ??= "PENDING";
+                rec.attemptCount ??= 0;
+                rec.maxAttempts ??= 5;
+                rec.nextAttemptAt ??= now;
+                rec.claimedByWorkerId ??= null;
+                rec.claimedAt ??= null;
+                rec.leaseExpiresAt ??= null;
+                rec.lastError ??= null;
+                rec.alertedAt ??= null;
+                rec.deliveredAt ??= null;
+                if (
+                  targetRows.some(
+                    (r) =>
+                      r.dedupeKey === rec.dedupeKey || r.eventId === rec.eventId
+                  )
+                ) {
+                  conflictMsg =
+                    "duplicate key value violates unique constraint security_audit_outbox_dedupe_key_unique_idx";
+                }
+              }
+
+              if (conflictMsg) {
+                if (ignoreConflict) {
+                  continue;
+                }
+                const pgErr = Object.assign(new Error(conflictMsg), {
+                  code: "23505",
+                });
+                cachedPromise = Promise.reject(pgErr);
+                return cachedPromise;
+              }
+
+              targetRows.push(rec);
+              if (txCtx) {
+                txCtx.undoLog.push(() => {
+                  const idx = targetRows.indexOf(rec);
+                  if (idx !== -1) targetRows.splice(idx, 1);
+                });
+              }
+              created.push({ ...rec });
             }
-            created.push({ ...rec });
-          }
-          return {
-            returning: () => Promise.resolve(created),
-            then: <T1 = Row[]>(ok?: ((v: Row[]) => T1 | PromiseLike<T1>) | null) =>
-              Promise.resolve(created).then(ok),
+
+            cachedPromise = Promise.resolve(created);
+            return cachedPromise;
           };
+
+          const makeBuilder = (ignoreConflict: boolean) => ({
+            onConflictDoNothing() {
+              return makeBuilder(true);
+            },
+            returning() {
+              return runInsert(ignoreConflict);
+            },
+            then<T1 = Row[], T2 = never>(
+              ok?: ((v: Row[]) => T1 | PromiseLike<T1>) | null,
+              fail?: ((r: unknown) => T2 | PromiseLike<T2>) | null
+            ) {
+              return runInsert(ignoreConflict).then(ok, fail);
+            },
+          });
+
+          return makeBuilder(false);
         },
       };
     },

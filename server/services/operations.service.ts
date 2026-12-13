@@ -41,6 +41,10 @@ import {
   PROVIDER_REQUIRED_CHECKLIST_KEYS,
 } from "../../lib/admin/validation";
 import { createSignedDocumentAccessToken } from "../security/crypto";
+import {
+  assertWritablePlatformSetting,
+  isReservedPlatformSettingRecord,
+} from "../security/reserved-settings";
 import { AdminAuthError } from "./admin-auth.service";
 import { recordAdminAuditLog } from "./audit.service";
 import {
@@ -5123,14 +5127,9 @@ export async function listAdminAuditLogs(filters: {
 }
 
 export async function getAdminPlatformSettings() {
-
   const rows = await db.select().from(platformSettings);
   return rows
-    .filter(
-      (r) =>
-        r.category !== "RATE_LIMIT_INTERNAL" &&
-        !r.settingKey.startsWith("ratelimit:")
-    )
+    .filter((r) => !isReservedPlatformSettingRecord(r))
     .map((r) => ({
       id: r.id,
       settingKey: r.settingKey,
@@ -5154,18 +5153,30 @@ export async function updateAdminPlatformSettings(params: {
 }) {
   const now = new Date();
 
+  // Pre-validate every item before mutating any database row so mixed batches
+  // containing a reserved key or category fail atomically with zero partial writes.
+  const validatedItems = params.settings.map((item) => {
+    const { normalizedKey, normalizedCategory } = assertWritablePlatformSetting({
+      settingKey: item.settingKey,
+      category: item.category,
+    });
+    return {
+      settingKey: normalizedKey,
+      settingValue: item.settingValue,
+      category: normalizedCategory,
+      description: item.description,
+    };
+  });
+
   await db.transaction(async (tx) => {
-    for (const item of params.settings) {
-      if (
-        item.settingKey.startsWith("ratelimit:") ||
-        item.category === "RATE_LIMIT_INTERNAL"
-      ) {
-        throw new AdminAuthError(
-          "RESERVED_SETTING_KEY",
-          "Cannot modify internal rate-limiting state through platform settings.",
-          400
-        );
-      }
+    const changedSettings: Array<{
+      key: string;
+      category: string;
+      operation: "CREATED" | "UPDATED";
+      valueType: string;
+    }> = [];
+
+    for (const item of validatedItems) {
       const [existing] = await executeWithRowLock(
         tx
           .select()
@@ -5175,40 +5186,62 @@ export async function updateAdminPlatformSettings(params: {
       );
 
       if (existing) {
+        assertWritablePlatformSetting({
+          settingKey: existing.settingKey,
+          category: item.category,
+          existingCategory: existing.category,
+        });
+        const nextCategory = item.category ?? existing.category;
         await tx
           .update(platformSettings)
           .set({
             settingValue: item.settingValue,
-            category: item.category ?? existing.category,
+            category: nextCategory,
             description: item.description ?? existing.description,
             updatedByAdminId: params.admin.id,
             updatedAt: now,
           })
           .where(eq(platformSettings.id, existing.id));
+
+        changedSettings.push({
+          key: item.settingKey,
+          category: nextCategory,
+          operation: "UPDATED",
+          valueType: item.settingValue === null ? "null" : typeof item.settingValue,
+        });
       } else {
+        const nextCategory = item.category ?? "GENERAL";
         await tx.insert(platformSettings).values({
           settingKey: item.settingKey,
           settingValue: item.settingValue,
-          category: item.category ?? "GENERAL",
+          category: nextCategory,
           description: item.description ?? "",
           updatedByAdminId: params.admin.id,
           updatedAt: now,
         });
+
+        changedSettings.push({
+          key: item.settingKey,
+          category: nextCategory,
+          operation: "CREATED",
+          valueType: item.settingValue === null ? "null" : typeof item.settingValue,
+        });
       }
     }
 
+    // Never persist raw setting values into audit history; record only approved
+    // setting keys, categories, and non-sensitive change metadata.
     await recordAdminAuditLog(
       {
         adminUserId: params.admin.id,
         adminEmail: params.admin.email,
         action: "PLATFORM_SETTINGS_UPDATED",
         entityType: "PLATFORM_SETTINGS",
-        summary: `Updated ${params.settings.length} platform setting(s): ${params.settings.map((s) => s.settingKey).join(", ")}`,
+        summary: `Updated ${changedSettings.length} platform setting(s): ${changedSettings.map((s) => s.key).join(", ")}`,
         newState: {
-          updatedKeys: params.settings.map((s) => ({
-            key: s.settingKey,
-            value: s.settingValue,
-          })),
+          updatedCount: changedSettings.length,
+          updatedKeys: changedSettings.map((s) => s.key),
+          changedSettings,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,

@@ -1,0 +1,825 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0dc3f8ae-97ff-47b7-954f-c457783c2946",
+  "prevIds": [
+    "ce17bad2-c8fb-46ae-95c4-ad4bd239f425"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "security_audit_outbox"
+      ],
+      "writes": [
+        "s|tbl|public.security_audit_outbox",
+        "n|tbl|public.security_audit_outbox",
+        "e|tbl|public.security_audit_outbox",
+        "n|rel|public.security_audit_outbox",
+        "n|type|public.security_audit_outbox",
+        "n|rel|public.security_audit_outbox_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "admin_audit_logs",
+        "event_dedupe_key"
+      ],
+      "writes": [
+        "s|col|public.admin_audit_logs.event_dedupe_key",
+        "n|col|public.admin_audit_logs.event_dedupe_key",
+        "e|col|public.admin_audit_logs.event_dedupe_key"
+      ],
+      "reads": [
+        "n|tbl|public.admin_audit_logs",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "admin_audit_logs",
+        "admin_audit_logs_event_dedupe_key_unique_idx"
+      ],
+      "writes": [
+        "s|idx|public.admin_audit_logs_event_dedupe_key_unique_idx",
+        "n|idx|public.admin_audit_logs_event_dedupe_key_unique_idx",
+        "e|idx|public.admin_audit_logs_event_dedupe_key_unique_idx",
+        "n|rel|public.admin_audit_logs_event_dedupe_key_unique_idx"
+      ],
+      "reads": [
+        "n|tbl|public.admin_audit_logs",
+        "n|sch|public",
+        "n|col|public.admin_audit_logs.event_dedupe_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_outbox",
+        "security_audit_outbox_event_id_unique_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_outbox_event_id_unique_idx",
+        "n|idx|public.security_audit_outbox_event_id_unique_idx",
+        "e|idx|public.security_audit_outbox_event_id_unique_idx",
+        "n|rel|public.security_audit_outbox_event_id_unique_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_outbox",
+        "n|sch|public",
+        "n|col|public.security_audit_outbox.event_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_outbox",
+        "security_audit_outbox_dedupe_key_unique_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_outbox_dedupe_key_unique_idx",
+        "n|idx|public.security_audit_outbox_dedupe_key_unique_idx",
+        "e|idx|public.security_audit_outbox_dedupe_key_unique_idx",
+        "n|rel|public.security_audit_outbox_dedupe_key_unique_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_outbox",
+        "n|sch|public",
+        "n|col|public.security_audit_outbox.dedupe_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_outbox",
+        "security_audit_outbox_status_next_attempt_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_outbox_status_next_attempt_idx",
+        "n|idx|public.security_audit_outbox_status_next_attempt_idx",
+        "e|idx|public.security_audit_outbox_status_next_attempt_idx",
+        "n|rel|public.security_audit_outbox_status_next_attempt_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_outbox",
+        "n|sch|public",
+        "n|col|public.security_audit_outbox.status",
+        "n|col|public.security_audit_outbox.next_attempt_at",
+        "n|col|public.security_audit_outbox.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_outbox",
+        "security_audit_outbox_processing_lease_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_outbox_processing_lease_idx",
+        "n|idx|public.security_audit_outbox_processing_lease_idx",
+        "e|idx|public.security_audit_outbox_processing_lease_idx",
+        "n|rel|public.security_audit_outbox_processing_lease_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_outbox",
+        "n|sch|public",
+        "n|col|public.security_audit_outbox.status",
+        "n|col|public.security_audit_outbox.lease_expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "security_audit_outbox",
+        "security_audit_outbox_actor_idx"
+      ],
+      "writes": [
+        "s|idx|public.security_audit_outbox_actor_idx",
+        "n|idx|public.security_audit_outbox_actor_idx",
+        "e|idx|public.security_audit_outbox_actor_idx",
+        "n|rel|public.security_audit_outbox_actor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_outbox",
+        "n|sch|public",
+        "n|col|public.security_audit_outbox.actor_user_id",
+        "n|col|public.security_audit_outbox.created_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "security_audit_outbox"
+      ],
+      "writes": [
+        "s|fk|public.security_audit_outbox.security_audit_outbox_actor_user_id_users_id_fkey",
+        "n|fk|public.security_audit_outbox.security_audit_outbox_actor_user_id_users_id_fkey",
+        "e|fk|public.security_audit_outbox.security_audit_outbox_actor_user_id_users_id_fkey",
+        "n|con|public.security_audit_outbox.security_audit_outbox_actor_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.security_audit_outbox",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.security_audit_outbox.actor_user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "security_audit_outbox",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "admin_audit_logs",
+        "name": "event_dedupe_key",
+        "type": "varchar(180)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "event_id",
+        "type": "varchar(120)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "dedupe_key",
+        "type": "varchar(180)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "action",
+        "type": "varchar(120)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "entity_type",
+        "type": "varchar(80)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "entity_id",
+        "type": "varchar(120)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "actor_user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "actor_email",
+        "type": "varchar(255)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "actor_type",
+        "type": "varchar(32)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'SYSTEM'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "context_label",
+        "type": "varchar(120)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'security_audit'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "safe_payload",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "status",
+        "type": "varchar(32)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'PENDING'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "attempt_count",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "max_attempts",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "5",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "next_attempt_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "claimed_by_worker_id",
+        "type": "varchar(120)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "claimed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "lease_expires_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "last_error",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "alerted_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "updated_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "delivered_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "admin_audit_logs",
+        "name": "admin_audit_logs_event_dedupe_key_unique_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "event_dedupe_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_event_id_unique_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "event_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_dedupe_key_unique_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "dedupe_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_status_next_attempt_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "next_attempt_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_processing_lease_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "status",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "lease_expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_actor_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "actor_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_actor_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "actor_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "SET NULL",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_status_valid",
+        "value": "\"status\" IN ('PENDING', 'PROCESSING', 'RETRY_SCHEDULED', 'DELIVERED', 'DEAD_LETTER')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_actor_type_valid",
+        "value": "\"actor_type\" IN ('ADMIN', 'PROVIDER', 'SYSTEM', 'ANONYMOUS')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "security_audit_outbox",
+        "name": "security_audit_outbox_attempts_non_negative",
+        "value": "\"attempt_count\" >= 0 AND \"max_attempts\" >= 1",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

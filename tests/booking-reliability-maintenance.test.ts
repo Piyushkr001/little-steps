@@ -45,6 +45,10 @@ import {
   runScheduledMaintenanceCycle,
   verifyMaintenanceServiceSecret,
 } from "../server/services/scheduled-maintenance.service";
+import {
+  enqueueSecurityAuditOutbox,
+  resetPendingSecurityAuditsForTests,
+} from "../server/services/security-audit-reliability.service";
 import { localWallTimeToUtc } from "../server/services/timezone.utils";
 import {
   createPhase3MemoryDb,
@@ -714,6 +718,21 @@ async function runBookingReliabilityMaintenanceSuite() {
       assert.ok(Array.isArray(cliPartial.payload.stepErrors));
       assert.ok(cliPartial.payload.outbox !== undefined);
 
+      // Enqueue a pending security-audit outbox event and confirm maintenance flushes & reports safe metrics
+      resetPendingSecurityAuditsForTests();
+      await enqueueSecurityAuditOutbox({
+        input: {
+          adminEmail: admin.email,
+          action: "MAINTENANCE_SECURITY_AUDIT_CHECK",
+          entityType: "SECURITY",
+          summary: "Verify maintenance flushes durable security_audit_outbox",
+          outcome: "SUCCESS",
+          newState: { actorType: "ADMIN", SMTP_PASS: "SYNTH_MAINT_SECRET" },
+        },
+        contextLabel: "rm_maint_audit_flush",
+        dedupeKey: "rm-maint-audit-check-1",
+      });
+
       // Subsequent cycle recovers cleanly and CLI reports ok: true + exitCode: 0!
       const cliClean = await runMaintenanceCli(runScheduledMaintenanceCycle);
       assert.equal(cliClean.ok, true);
@@ -722,7 +741,16 @@ async function runBookingReliabilityMaintenanceSuite() {
       assert.equal(cliClean.payload.partialFailure, false);
       const statusAfterCli = await getScheduledMaintenanceStatus();
       assert.equal(statusAfterCli.lastErrorSummary, null);
-      console.log("    [PASS] Vercel GET/POST maintenance auth, overlap skip, CLI partial-failure exit code, and clean recovery verified.");
+      assert.ok(statusAfterCli.securityAuditOutbox);
+      assert.equal(statusAfterCli.securityAuditOutbox.pendingCount, 0);
+      assert.ok(statusAfterCli.securityAuditOutbox.deliveredCount >= 1);
+      assert.ok(statusAfterCli.securityAuditOutbox.lastSuccessfulFlushAt);
+      assert.equal(
+        JSON.stringify(statusAfterCli).includes("SYNTH_MAINT_SECRET"),
+        false,
+        "Maintenance telemetry must NEVER expose raw audit payloads or secrets"
+      );
+      console.log("    [PASS] Vercel GET/POST maintenance auth, overlap skip, security-audit outbox flush/metrics, CLI partial-failure exit code, and clean recovery verified.");
     } finally {
       if (origCronSecret === undefined) delete process.env.CRON_SECRET;
       else process.env.CRON_SECRET = origCronSecret;
